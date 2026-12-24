@@ -1,0 +1,32 @@
+{
+  "name": "relaymesh",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source multiplayer AI rooms where humans, models, shared knowledge, and MCP tools collaborate live.",
+  "license": "MIT",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @relaymesh/web dev",
+    "build": "pnpm --filter @relaymesh/shared build && pnpm --filter @relaymesh/mcp-test-server build && pnpm --filter @relaymesh/web build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm --filter @relaymesh/web lint",
+    "test": "pnpm test:unit && pnpm test:integration",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "test:e2e": "playwright test",
+    "db:migrate": "pnpm --filter @relaymesh/web db:migrate",
+    "db:seed": "pnpm --filter @relaymesh/web db:seed",
+    "mcp:demo": "pnpm --filter @relaymesh/mcp-test-server start:http"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4",
+    "@playwright/test": "^1.54.2"
+  }
+}

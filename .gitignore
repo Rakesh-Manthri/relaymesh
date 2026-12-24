@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Next.js & build outputs
+.next/
+out/
+dist/
+build/
+*.tsbuildinfo
+
+# Environment files & secrets
+.env
+.env.*
+!.env.example
+
+# Testing & coverage
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# Local storage & temp uploads
+.local-storage/
+uploads/
+tmp/
+*.log
+
+# Platform configs & caches
+.vercel/
+.netlify/
+.turbo/
+.DS_Store
+
+# Keys & certificates
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
