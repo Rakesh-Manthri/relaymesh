@@ -5,7 +5,8 @@
 [![CI](https://github.com/Rakesh-Manthri/relaymesh/actions/workflows/ci.yml/badge.svg)](https://github.com/Rakesh-Manthri/relaymesh/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0F766E.svg)](LICENSE)
 
-**Live Demo:** _Updating after production promotion…_  
+**Live Production URL:** https://relaymesh-mu.vercel.app  
+**Live Demo MCP Endpoint:** https://relaymesh-mu.vercel.app/api/mcp/demo  
 **Zero-key Sandbox:** Sign in via **Demo Admin** or **Demo Member** on the login page to experience real-time multi-user streaming, Model Arena, Private Whispers, RAG citations, and HITL MCP approvals on `$0` before entering real API keys.
 
 ---
