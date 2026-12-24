@@ -16,7 +16,6 @@ import {
   roomMembers,
   personas,
   resources,
-  resourceChunks,
   mcpConnectors,
   messages,
   arenaSessions,

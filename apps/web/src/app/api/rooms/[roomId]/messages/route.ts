@@ -315,7 +315,6 @@ export async function POST(
 
                 send("tool_approval", approvalEventPayload);
                 send("done", { ok: true, hitlPaused: true, approvalId: approval!.id });
-                controller.close();
                 return;
               } else {
                 // Read-only tool runs automatically and logs to audit trail
@@ -645,7 +644,11 @@ export async function POST(
           console.error("[Stream Error]", err instanceof Error ? err.message : err);
           send("error", { message: err instanceof Error ? err.message : "Streaming failed" });
         } finally {
-          controller.close();
+          try {
+            controller.close();
+          } catch {
+            // Already closed by abort/disconnect
+          }
         }
       },
     });

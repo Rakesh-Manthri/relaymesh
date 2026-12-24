@@ -16,10 +16,12 @@ async function migrate() {
   });
 
   try {
-    const sqlPath = resolve(process.cwd(), "drizzle/0000_init.sql");
-    const sql = readFileSync(sqlPath, "utf8");
-    await pool.query(sql);
-    console.log("Migration 0000_init.sql applied successfully.");
+    for (const file of ["0000_init.sql", "0001_fk_indexes.sql"]) {
+      const sqlPath = resolve(process.cwd(), "drizzle", file);
+      const sql = readFileSync(sqlPath, "utf8");
+      await pool.query(sql);
+      console.log(`Migration ${file} applied successfully.`);
+    }
   } finally {
     await pool.end();
   }
