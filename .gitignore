@@ -38,3 +38,5 @@ tmp/
 *.p12
 *.pfx
 id_rsa*
+
+apps/web/next-env.d.ts
