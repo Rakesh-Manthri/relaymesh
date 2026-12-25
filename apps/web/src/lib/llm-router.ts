@@ -376,6 +376,14 @@ async function extractProviderError(
   }
 }
 
+export const GEMINI_3_FALLBACK_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.7-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+] as const;
+
 async function streamGemini(
   apiKey: string,
   model: string,
@@ -384,19 +392,33 @@ async function streamGemini(
   onChunk: (delta: string) => Promise<void> | void,
   shouldCancel?: () => Promise<boolean>,
 ): Promise<{ content: string; cancelled: boolean }> {
-  const candidateModels = Array.from(
-    new Set([model, "gemini-2.0-flash", "gemini-flash-latest"]),
-  );
-  const bodyPayload = JSON.stringify({
-    systemInstruction: { parts: [{ text: systemPrompt }] },
-    contents: messages.map((m) => ({
+  const allowed = new Set<string>(GEMINI_3_FALLBACK_MODELS);
+  const candidateModels = allowed.has(model)
+    ? Array.from(new Set([model, ...GEMINI_3_FALLBACK_MODELS]))
+    : [...GEMINI_3_FALLBACK_MODELS];
+
+  // Gemini 3.x rejects empty turns and trailing "model" role turns.
+  const contents = messages
+    .filter((m) => m.content.trim().length > 0)
+    .map((m) => ({
       role: m.role === "assistant" ? "model" : "user",
       parts: [{ text: m.content }],
-    })),
+    }));
+  while (contents.length > 0 && contents[contents.length - 1]?.role === "model") {
+    contents.pop();
+  }
+  if (contents.length === 0) {
+    contents.push({ role: "user", parts: [{ text: "Hello" }] });
+  }
+
+  const bodyPayload = JSON.stringify({
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents,
   });
 
   let res: Response | null = null;
   let lastError = "";
+  let lastRateLimitStatus: number | null = null;
   for (let i = 0; i < candidateModels.length; i += 1) {
     const candidate = candidateModels[i]!;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:streamGenerateContent?alt=sse`;
@@ -415,18 +437,25 @@ async function streamGemini(
       break;
     }
 
+    const detail = await extractProviderError("gemini", attempt, apiKey);
+    lastError = detail;
+
     if (attempt.status === 429 || attempt.status === 503) {
-      const detail = await extractProviderError("gemini", attempt, apiKey);
+      lastRateLimitStatus = attempt.status;
+      if (i < candidateModels.length - 1) continue;
       throw new RateLimitError("gemini", attempt.status, detail);
     }
 
-    lastError = await extractProviderError("gemini", attempt, apiKey);
+    lastRateLimitStatus = null;
     if (attempt.status !== 404 || i === candidateModels.length - 1) {
       throw new Error(lastError);
     }
   }
 
   if (!res || !res.body) {
+    if (lastRateLimitStatus !== null) {
+      throw new RateLimitError("gemini", lastRateLimitStatus, lastError);
+    }
     throw new Error(lastError || "gemini did not return a stream");
   }
 

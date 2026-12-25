@@ -16,9 +16,10 @@ import {
   mapCitedChunks,
   maskSecret,
   parseMentions,
+  resolveModel,
   validateExternalHttpUrl,
 } from "@relaymesh/shared";
-import { executeFallbackChain, RateLimitError } from "@/lib/llm-router";
+import { executeFallbackChain, GEMINI_3_FALLBACK_MODELS, RateLimitError } from "@/lib/llm-router";
 import { classifyToolRisk } from "@/lib/mcp-client";
 
 const TEST_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -134,6 +135,20 @@ describe("LLM Router 429 Fallback Chain", () => {
     expect(res.result).toBe("ok-from-groq");
     expect(res.selectedAlias).toBe("groq");
     expect(res.fallbackFrom).toBe("gemini");
+  });
+
+  it("restricts Gemini fallback strictly to 3.8 through 3.5 series models", () => {
+    expect(resolveModel("gemini").providerModel).toBe("gemini-3.8-flash");
+    expect(GEMINI_3_FALLBACK_MODELS).toEqual([
+      "gemini-3.8-flash",
+      "gemini-3.7-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash",
+      "gemini-3.5-flash-lite",
+    ]);
+    for (const id of GEMINI_3_FALLBACK_MODELS) {
+      expect(id).toMatch(/^gemini-3\.(5|6|7|8)-/);
+    }
   });
 });
 
