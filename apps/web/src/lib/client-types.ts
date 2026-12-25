@@ -11,6 +11,7 @@ import type {
 } from "@relaymesh/shared";
 
 export interface WorkspaceDTO {
+  instructions: string;
   id: string;
   name: string;
   slug: string;
@@ -117,7 +118,7 @@ export interface ResourceDTO {
   filename: string;
   mimeType: string;
   sizeBytes: number;
-  visibility: "room" | "private";
+  visibility: "room" | "private" | "project";
   chunkCount: number;
   status: "processing" | "ready" | "error";
   createdAt: string;
@@ -170,6 +171,7 @@ export interface ConnectorDTO {
 }
 
 export interface RoomHydrationPayload {
+  availableModels: string[];
   room: RoomDTO;
   workspace: WorkspaceDTO;
   role: Role;

@@ -20,7 +20,7 @@ export async function POST(
     const [msg] = await db
       .select({ id: messages.id })
       .from(messages)
-      .where(and(eq(messages.id, body.messageId), eq(messages.roomId, room.id)))
+      .where(and(eq(messages.id, body.messageId), eq(messages.roomId, room.id), eq(messages.isWhisper, false)))
       .limit(1);
     if (!msg) throw new HttpError(404, "Message not found", "NOT_FOUND");
 

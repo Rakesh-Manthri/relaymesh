@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MODEL_CATALOG, resolveModel, type CitationItem, type PresenceUser, type StreamQueueItem } from "@relaymesh/shared";
+import { resolveModel, type CitationItem, type PresenceUser, type StreamQueueItem } from "@relaymesh/shared/browser";
 import {
-  Activity,
+  Activity, Bell, BellOff, Bot, FolderOpen, Search, Reply, BookmarkPlus, Settings, MessagesSquare, Paperclip,
   Award,
   BookOpen,
   Command,
@@ -46,6 +46,7 @@ import type {
   ToolApprovalDTO,
   WorkspaceDTO,
 } from "@/lib/client-types";
+import { ModelPicker } from "./model-picker";
 import { AuthScreen } from "./auth-screen";
 import { CommandPalette } from "./command-palette";
 import { MarkdownView } from "./markdown-view";
@@ -54,8 +55,6 @@ import { RightDrawer, type DrawerTab } from "./right-drawer";
 import { SettingsModal, type SettingsTab } from "./settings-modal";
 
 const REACTION_EMOJIS = ["👍", "🎯", "🔥", "🧪", "💡"];
-const QUICK_MODELS = ["demo-gemini", "demo-claude", "demo-gpt", "demo-groq", "gemini", "claude", "gpt", "groq"];
-
 export function WorkspaceApp() {
   const { theme, toggleTheme } = useTheme();
   const [booting, setBooting] = useState(true);
@@ -85,12 +84,23 @@ export function WorkspaceApp() {
 
   const [composer, setComposer] = useState("");
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [available, setAvailable] = useState<string[]>([]);
+  const [persona, setPersona] = useState<string | null>(null);
+  const [source, setSource] = useState<ResourceDTO | null>(null);
+  const [reply, setReply] = useState<MessageDTO | null>(null);
+  const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const [onlyPins, setOnlyPins] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [projectName, setProjectName] = useState("");
   const [isWhisper, setIsWhisper] = useState(false);
   const [forkParent, setForkParent] = useState<MessageDTO | null>(null);
   const [sending, setSending] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("artifacts");
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [activeCitation, setActiveCitation] = useState<CitationItem | null>(null);
@@ -100,9 +110,13 @@ export function WorkspaceApp() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [creatingRoom, setCreatingRoom] = useState(false);
+  const [isPrivateRoom, setIsPrivateRoom] = useState(false);
   const [newRoomName, setNewRoomName] = useState("");
   const [openMenuMessageId, setOpenMenuMessageId] = useState<string | null>(null);
 
+  const currentRoom = useRef<string | null>(null);
+  const latestRequest = useRef(0);
+  const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingChunksRef = useRef<Map<string, string>>(new Map());
@@ -169,7 +183,7 @@ export function WorkspaceApp() {
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
   }, []);
 
-  const loadSession = useCallback(async () => {
+  const loadSession = useCallback(async (preferredId?: string) => {
     try {
       const res = await fetch("/api/auth/me", { cache: "no-store" });
       if (!res.ok) return;
@@ -182,30 +196,40 @@ export function WorkspaceApp() {
       setWorkspaces(data.workspaces);
       setRooms(data.rooms);
       if (data.user && data.workspaces.length > 0) {
-        const wsId = activeWorkspaceId && data.workspaces.some((w) => w.id === activeWorkspaceId)
-          ? activeWorkspaceId
+        const preferred = preferredId ?? localStorage.getItem(`project:${data.user.id}`);
+        const wsId = preferred && data.workspaces.some((w) => w.id === preferred)
+          ? preferred
           : data.workspaces[0]!.id;
         setActiveWorkspaceId(wsId);
         const wsRooms = data.rooms.filter((r) => r.workspaceId === wsId);
-        if (wsRooms.length > 0) {
-          setActiveRoomId((cur) => (cur && wsRooms.some((r) => r.id === cur) ? cur : wsRooms[0]!.id));
-        }
+        const invited = sessionStorage.getItem(`invite:${data.user.id}`);
+        sessionStorage.removeItem(`invite:${data.user.id}`);
+        setActiveRoomId((cur) => wsRooms.find((r) => r.id === (invited ?? cur))?.id ?? wsRooms[0]?.id ?? null);
       }
     } finally {
       setBooting(false);
     }
-  }, [activeWorkspaceId]);
+  }, []);
 
   const loadRoom = useCallback(async (roomId: string) => {
+    if (currentRoom.current !== roomId) return;
+    const request = ++latestRequest.current;
     const res = await fetch(`/api/rooms/${roomId}/messages`, { cache: "no-store" });
-    if (!res.ok) return;
+    if (!res.ok) {
+      if (currentRoom.current === roomId) notify("Could not load this channel. Check your access and try again.");
+      return;
+    }
     const data = (await res.json()) as RoomHydrationPayload;
+    if (currentRoom.current !== roomId || request !== latestRequest.current) return;
+    setAvailable(data.availableModels);
+    setSelectedModels((prev) => prev.filter((alias) => data.availableModels.includes(alias)));
     setRole(data.role);
     setMessages(data.messages);
     setArenas(data.arenas);
     setApprovals(data.approvals);
     setArtifacts(data.artifacts);
     setResources(data.resources);
+    setSource((file) => file && data.resources.some((r) => r.id === file.id) ? file : null);
     setPersonas(data.personas);
     setDigests(data.digests);
     setMembers(data.members);
@@ -215,13 +239,15 @@ export function WorkspaceApp() {
     if (data.artifacts.length > 0) {
       setSelectedArtifactId((cur) => cur ?? data.artifacts[0]!.id);
     }
-  }, []);
+  }, [notify]);
 
+  const connectorRequest = useRef(0);
   const loadConnectors = useCallback(async (workspaceId: string) => {
+    const request = ++connectorRequest.current;
     const res = await fetch(`/api/workspaces/${workspaceId}/mcp`, { cache: "no-store" });
     if (!res.ok) return;
     const data = (await res.json()) as { connectors: ConnectorDTO[] };
-    setConnectors(data.connectors ?? []);
+    if (request === connectorRequest.current) setConnectors(data.connectors ?? []);
   }, []);
 
   useEffect(() => {
@@ -229,13 +255,22 @@ export function WorkspaceApp() {
   }, [loadSession]);
 
   useEffect(() => {
-    if (!activeRoomId) return;
-    queueMicrotask(() => void loadRoom(activeRoomId));
+    currentRoom.current = activeRoomId;
+    queueMicrotask(() => {
+      setStreamLock({ status: "idle", queue: [] });
+      setMessages([]); setResources([]); setMembers([]); setPersonas([]); setPresence([]);
+      setArtifacts([]); setDigests([]); setSelectedArtifactId(null); setActiveCitation(null);
+      setComposer(""); setReply(null); setForkParent(null); setSource(null); setPersona(null);
+      setSelectedModels([]); setAvailable([]); setIsWhisper(false); setDrawerOpen(false);
+      setSearch(""); setSearchOpen(false); setOnlyPins(false); setOpenMenuMessageId(null);
+      if (activeRoomId) void loadRoom(activeRoomId);
+    });
+    return () => { currentRoom.current = null; };
   }, [activeRoomId, loadRoom]);
 
   useEffect(() => {
     if (!activeWorkspaceId) return;
-    queueMicrotask(() => void loadConnectors(activeWorkspaceId));
+    queueMicrotask(() => { setConnectors([]); void loadConnectors(activeWorkspaceId); });
   }, [activeWorkspaceId, loadConnectors]);
 
   // Keyboard shortcut: Cmd+K / Ctrl+K
@@ -246,7 +281,7 @@ export function WorkspaceApp() {
         setPaletteOpen((v) => !v);
       } else if (e.key === "Escape") {
         setPaletteOpen(false);
-        setSettingsOpen(false);
+        setSettingsOpen(false); setCreatingProject(false); setOpenMenuMessageId(null); setMobileNavOpen(false); setDrawerOpen(false);
       }
     };
     window.addEventListener("keydown", handler);
@@ -263,6 +298,28 @@ export function WorkspaceApp() {
     return () => window.removeEventListener("resize", syncDrawer);
   }, []);
 
+  const announce = useCallback((roomId: string, typing: boolean) => {
+    void fetch(`/api/rooms/${roomId}/presence`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ typing }),
+    }).catch(() => {});
+  }, []);
+  const muteKey = user && activeRoomId ? `muted:${user.id}:${activeRoomId}` : null;
+  useEffect(() => {
+    queueMicrotask(() => {
+      setMuted(muteKey !== null && localStorage.getItem(muteKey) === "1");
+      setUnread(0);
+    });
+    const reset = () => { if (!document.hidden) setUnread(0); };
+    document.addEventListener("visibilitychange", reset);
+    return () => document.removeEventListener("visibilitychange", reset);
+  }, [muteKey]);
+  useEffect(() => {
+    const title = document.title;
+    if (!muted && unread) document.title = `(${unread}) ${title}`;
+    return () => { document.title = title; };
+  }, [muted, unread]);
+
   // Live SSE fan-out subscription
   useEffect(() => {
     if (!activeRoomId || !user) return;
@@ -272,6 +329,9 @@ export function WorkspaceApp() {
       try {
         const parsed = JSON.parse(ev.data) as { payload: MessageDTO };
         const incoming = parsed.payload;
+        if (document.hidden && incoming.authorUserId !== user.id && !incoming.isWhisper) {
+          setUnread((n) => n + 1);
+        }
         setMessages((prev) =>
           prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming],
         );
@@ -362,6 +422,12 @@ export function WorkspaceApp() {
       void loadRoom(activeRoomId);
     };
 
+    es.addEventListener("ready", onRefresh);
+    es.addEventListener("message:pinned", onRefresh);
+    // Reconcile changes from other serverless instances and other project channels.
+    es.addEventListener("ping", () => {
+      if (document.visibilityState === "visible" && !typingTimeout.current) onRefresh();
+    });
     es.addEventListener("message:created", onCreated);
     es.addEventListener("message:chunk", onChunk);
     es.addEventListener("message:complete", onComplete);
@@ -373,10 +439,14 @@ export function WorkspaceApp() {
     es.addEventListener("artifact:updated", onRefresh);
     es.addEventListener("resource:indexed", onRefresh);
 
+    const heartbeat = setInterval(() => {
+      if (!typingTimeout.current) announce(activeRoomId, false);
+    }, 25_000);
     return () => {
+      clearInterval(heartbeat);
       es.close();
     };
-  }, [activeRoomId, user, loadRoom, queueChunkUpdate]);
+  }, [activeRoomId, user, loadRoom, queueChunkUpdate, announce]);
 
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: "auto" });
@@ -401,36 +471,23 @@ export function WorkspaceApp() {
     return map;
   }, [approvals]);
 
-  // Detect @mention token being typed for autocomplete popup
-  const mentionQuery = useMemo(() => {
-    const match = /(?:^|\s)@([a-zA-Z0-9_-]*)$/.exec(composer);
-    return match ? match[1]!.toLowerCase() : null;
-  }, [composer]);
-
-  const mentionSuggestions = useMemo(() => {
-    if (mentionQuery === null) return [];
-    const items = [
-      ...MODEL_CATALOG.map((m) => ({
-        token: `@${m.alias}`,
-        label: m.shortLabel,
-        sub: m.isDemo ? "Zero-cost demo" : "BYOK / fallback",
-        color: m.badgeColor,
-      })),
-      ...personas.map((p) => ({
-        token: `@${p.slug}`,
-        label: p.name,
-        sub: "Persona preset",
-        color: p.avatarColor,
-      })),
-    ];
-    return items
-      .filter(
-        (i) =>
-          i.token.toLowerCase().includes(mentionQuery) ||
-          i.label.toLowerCase().includes(mentionQuery),
-      )
-      .slice(0, 6);
-  }, [mentionQuery, personas]);
+  // Only announce public typing. Clear activity on idle, send or navigation.
+  const stopTyping = useCallback(() => {
+    if (typingTimeout.current && activeRoomId) {
+      clearTimeout(typingTimeout.current);
+      typingTimeout.current = null;
+      announce(activeRoomId, false);
+    }
+  }, [activeRoomId, announce]);
+  useEffect(() => stopTyping, [stopTyping, isWhisper]);
+  const typeMessage = (text: string) => {
+    setComposer(text);
+    if (!activeRoomId || isWhisper || !text) return stopTyping();
+    if (!typingTimeout.current) announce(activeRoomId, true);
+    else clearTimeout(typingTimeout.current);
+    typingTimeout.current = setTimeout(stopTyping, 2200);
+  };
+  const typing = presence.filter((p) => p.userId !== user?.id && p.typing).map((p) => p.displayName);
 
   const forkThreads = useMemo(() => {
     const byParent = new Map<string, MessageDTO[]>();
@@ -455,6 +512,8 @@ export function WorkspaceApp() {
   ) => {
     const text = (overrideContent ?? composer).trim();
     if (!activeRoomId || !text || sending) return;
+    if (source && !selectedModels.length) return notify("Choose a model to use this source.");
+    stopTyping();
     setSending(true);
     if (!overrideContent) setComposer("");
 
@@ -464,7 +523,10 @@ export function WorkspaceApp() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           content: text,
-          selectedModels: selectedModels.length > 0 ? selectedModels : undefined,
+          selectedModels,
+          personaSlug: selectedModels.length ? persona : null,
+          resourceId: source?.id,
+          replyToId: reply?.id,
           isWhisper,
           parentMessageId: forkParent?.id ?? null,
           useRag: true,
@@ -527,9 +589,12 @@ export function WorkspaceApp() {
           }
         }
       }
-      setForkParent(null);
-      await loadRoom(activeRoomId);
+      if (currentRoom.current === activeRoomId) {
+        setForkParent(null); setReply(null); setSource(null);
+        await loadRoom(activeRoomId);
+      }
     } catch (err) {
+      if (!overrideContent && currentRoom.current === activeRoomId) setComposer((cur) => cur || text);
       notify(err instanceof Error ? err.message : "Could not send message");
     } finally {
       setSending(false);
@@ -636,13 +701,13 @@ export function WorkspaceApp() {
     const res = await fetch(`/api/workspaces/${activeWorkspaceId}/rooms`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: newRoomName.trim() }),
+      body: JSON.stringify({ name: newRoomName.trim(), isPrivate: isPrivateRoom }),
     });
     const data = (await res.json()) as { room?: RoomDTO; error?: string };
     if (res.ok && data.room) {
       setRooms((prev) => [...prev, data.room!]);
       setActiveRoomId(data.room.id);
-      setNewRoomName("");
+      setNewRoomName(""); setIsPrivateRoom(false); setMobileNavOpen(false);
       setCreatingRoom(false);
     } else {
       notify(data.error ?? "Could not create room");
@@ -651,16 +716,64 @@ export function WorkspaceApp() {
 
   const logout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
+    setActiveWorkspaceId(null); setActiveRoomId(null); setSettingsOpen(false);
     setUser(null);
     setWorkspaces([]);
     setRooms([]);
     setMessages([]);
   };
 
-  const toggleQuickModel = (alias: string) => {
-    setSelectedModels((prev) =>
-      prev.includes(alias) ? prev.filter((a) => a !== alias) : [...prev, alias].slice(-3),
-    );
+  const toggleWhisper = () => {
+    if (isWhisper && (reply?.isWhisper || forkParent?.isWhisper || source?.visibility === "private")) {
+      notify("Remove the private reference before sharing."); return;
+    }
+    setIsWhisper(!isWhisper);
+  };
+
+  const openProject = (id: string) => {
+    localStorage.setItem(`project:${user!.id}`, id);
+    setCreatingRoom(false); setIsPrivateRoom(false); setNewRoomName("");
+    setActiveWorkspaceId(id);
+    setActiveRoomId(rooms.find((r) => r.workspaceId === id)?.id ?? null);
+    setSettingsOpen(false);
+  };
+
+  const createProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch("/api/workspaces", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: projectName.trim() }),
+    });
+    const data = await res.json();
+    if (!res.ok) return notify(data.error ?? "Could not create project");
+    localStorage.setItem(`project:${user!.id}`, data.workspace.id);
+    await loadSession(data.workspace.id);
+    setProjectName(""); setCreatingProject(false); setMobileNavOpen(false);
+  };
+
+  const openLibrary = () => {
+    setMobileNavOpen(false); setDrawerOpen(true); setDrawerTab("kb");
+    if (activeRoomId) void loadRoom(activeRoomId);
+  };
+
+  const saveSource = async (msg: MessageDTO) => {
+    setOpenMenuMessageId(null);
+    if (!window.confirm("Share this message as a source with everyone in this project, including people outside this channel?")) return;
+    const res = await fetch(`/api/rooms/${msg.roomId}/resources`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: msg.content.slice(0, 60), content: msg.content, visibility: "project" }),
+    });
+    if (res.ok) { notify("Saved to project resources"); openLibrary(); }
+    else notify((await res.json()).error || "Could not save source");
+  };
+
+  const selectPersona = (slug: string) => {
+    const preferred = personas.find((p) => p.slug === slug)?.defaultModel;
+    setPersona(persona === slug ? null : slug);
+    if (persona !== slug && !selectedModels.length && available.length) {
+      setSelectedModels([preferred && available.includes(preferred) ? preferred : available[0]!]);
+    }
+    inputRef.current?.focus(); setMobileNavOpen(false);
   };
 
   if (booting) {
@@ -677,21 +790,40 @@ export function WorkspaceApp() {
 
   // Group Arena messages so they render side-by-side in a split card
   const renderedArenaIds = new Set<string>();
-  const isAdmin = role === "owner" || role === "admin";
+  const isAdmin = activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
+  const filtered = messages.filter((msg) => (!onlyPins || msg.isPinned) &&
+    [msg.content, msg.authorName, msg.modelId].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   const budgetPct = Math.min(
     100,
     Math.round((usage.roomTokensToday / Math.max(1, usage.roomDailyTokenLimit)) * 100),
   );
 
   return (
-    <div className="h-screen flex overflow-hidden">
-      {/* Left Workspace Rail */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[260px] shrink-0 border-r flex flex-col transition-transform md:static md:translate-x-0 ${
-          mobileNavOpen ? "translate-x-0" : "-translate-x-full"
-        }`}
-        style={{ background: "var(--bg-surface)" }}
-      >
+    <div className="studio h-dvh flex overflow-hidden">
+      {creatingProject && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+          <form role="dialog" aria-label="New project" onSubmit={createProject} className="w-full max-w-sm rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4 shadow-xl">
+            <h2 className="font-bold text-xl">Create a project</h2>
+            <p className="text-sm text-[var(--text-secondary)]">Group channels, instructions and shared files. Invite teammates after you create the project.</p>
+            <input className="w-full rounded-lg p-3 bg-[var(--bg-canvas)] border" placeholder="Project name" autoFocus minLength={2} required maxLength={80} value={projectName} onChange={(e) => setProjectName(e.target.value)} />
+            <div className="flex justify-end gap-4 text-sm"><button type="button" onClick={() => setCreatingProject(false)}>Cancel</button>
+              <button className="bg-[var(--accent)] text-white px-4 py-2 rounded-lg">Create project</button>
+            </div>
+          </form>
+        </div>
+      )}
+      {mobileNavOpen && <button aria-label="Close navigation" className="fixed inset-0 z-30 bg-black/60 md:hidden" onClick={() => setMobileNavOpen(false)} />}
+      <div className={`fixed inset-y-0 left-0 z-40 flex transition-transform md:static md:translate-x-0 ${mobileNavOpen ? "translate-x-0" : "-translate-x-full"}`}>
+        <nav className="project-rail" aria-label="Projects">
+          <div className="brand-mark" title="RelayMesh"><MessagesSquare size={23} /></div>
+          <div className="w-7 border-b my-1" />
+          {workspaces.map((w) => <button key={w.id} title={w.name} aria-label={w.name}
+            aria-current={w.id === activeWorkspaceId} onClick={() => openProject(w.id)}>
+            {w.name.split(/\s+/).map((v) => v[0]).join("").slice(0, 2).toUpperCase()}
+          </button>)}
+          <button title="New project" aria-label="New project" onClick={() => setCreatingProject(true)}><Plus size={22}/></button>
+        </nav>
+        <aside className="channel-nav flex flex-col border-r">
         <div className="px-4 py-3.5 border-b flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
@@ -703,7 +835,7 @@ export function WorkspaceApp() {
             <div className="min-w-0">
               <div className="text-sm font-semibold truncate">{activeWorkspace?.name ?? "RelayMesh"}</div>
               <div className="text-[10px] font-mono uppercase" style={{ color: "var(--text-muted)" }}>
-                {role} · live
+                {activeWorkspace?.role} · project
               </div>
             </div>
           </div>
@@ -734,7 +866,7 @@ export function WorkspaceApp() {
         <div className="flex-1 overflow-y-auto p-3 space-y-5">
           <div className="space-y-1">
             <div className="px-2 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-              <span>Rooms</span>
+              <span>Text channels</span>
               {role !== "guest" && (
                 <button
                   type="button"
@@ -747,7 +879,7 @@ export function WorkspaceApp() {
               )}
             </div>
             {creatingRoom && (
-              <form onSubmit={createRoom} className="px-1 py-1 flex gap-1">
+              <form onSubmit={createRoom} className="px-1 py-1 flex flex-wrap gap-1">
                 <input
                   value={newRoomName}
                   onChange={(e) => setNewRoomName(e.target.value)}
@@ -758,23 +890,27 @@ export function WorkspaceApp() {
                 <button type="submit" className="px-2 py-1 text-[11px] rounded text-white cursor-pointer" style={{ background: "var(--accent)" }}>
                   Add
                 </button>
+                {isAdmin && <label className="w-full flex gap-2 items-center py-1 text-xs">
+                  <input type="checkbox" checked={isPrivateRoom} onChange={(e) => setIsPrivateRoom(e.target.checked)}/> Private channel
+                </label>}
               </form>
             )}
             {workspaceRooms.map((r) => (
               <button
                 key={r.id}
+                aria-current={activeRoomId === r.id}
                 type="button"
                 onClick={() => {
                   setActiveRoomId(r.id);
                   setMobileNavOpen(false);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer"
+                className="channel-link w-full flex items-center gap-2 px-2.5 py-2 rounded-lg font-medium transition cursor-pointer"
                 style={{
                   background: activeRoomId === r.id ? "var(--accent-soft)" : "transparent",
                   color: activeRoomId === r.id ? "var(--accent)" : "var(--text-secondary)",
                 }}
               >
-                <Hash className="h-3.5 w-3.5 shrink-0" />
+                {r.isPrivate ? <Lock size={16}/> : <Hash size={17} />}
                 <span className="truncate">{r.name}</span>
               </button>
             ))}
@@ -789,7 +925,7 @@ export function WorkspaceApp() {
                 key={p.id}
                 type="button"
                 onClick={() => {
-                  setComposer((c) => `${c}${c ? " " : ""}@${p.slug} `);
+                  selectPersona(p.slug);
                   inputRef.current?.focus();
                   setMobileNavOpen(false);
                 }}
@@ -797,17 +933,21 @@ export function WorkspaceApp() {
                 style={{ color: "var(--text-secondary)" }}
               >
                 <span className="h-2 w-2 rounded-full shrink-0" style={{ background: p.avatarColor }} />
-                <span className="truncate">@{p.slug}</span>
+                <span className="truncate">{p.name}</span>{persona === p.slug && <Bot size={15} />}
               </button>
             ))}
           </div>
 
           <div className="space-y-1">
             <div className="px-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-              Workspace Tools
+              Project tools
             </div>
+            <button onClick={openLibrary} className="flex items-center gap-2 w-full px-2.5 py-2 text-sm font-medium">
+              <FolderOpen size={16}/> Shared resources
+            </button>
             {[
-              { label: "BYOK Key Vault", icon: KeyRound, tab: "vault" as SettingsTab },
+              ...(isAdmin ? [{ label: "Project instructions", icon: Settings, tab: "governance" as SettingsTab }] : []),
+              { label: "Provider keys", icon: KeyRound, tab: "vault" as SettingsTab },
               { label: "Members & Invites", icon: Users, tab: "members" as SettingsTab },
               ...(isAdmin ? [{ label: "Audit Log", icon: Activity, tab: "audit" as SettingsTab }] : []),
             ].map((item) => (
@@ -827,6 +967,17 @@ export function WorkspaceApp() {
               </button>
             ))}
           </div>
+          <section>
+            <h2 className="px-2 mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">Members · {members.length}</h2>
+            {members.map((member) => <div key={member.userId} className="flex items-center gap-2 px-2 py-1.5 text-xs">
+              <span className="relative rounded-full grid place-items-center size-6 text-white" style={{background:member.avatarColor}}>
+                {member.displayName[0]}
+                {presence.some((p) => p.userId === member.userId) && <span className="absolute right-0 bottom-0 size-2 rounded-full bg-emerald-400 ring-2 ring-[var(--bg-surface)]" title="Online"/>}
+              </span>
+              <span className="truncate">{member.displayName}</span>
+              <span className="ml-auto text-[10px] text-[var(--text-muted)]">{member.role}</span>
+            </div>)}
+          </section>
         </div>
 
         <div className="border-t p-3 flex items-center justify-between gap-2">
@@ -864,6 +1015,7 @@ export function WorkspaceApp() {
           </div>
         </div>
       </aside>
+      </div>
 
       {/* Center Stage */}
       <main className="flex-1 flex flex-col min-w-0 relative">
@@ -893,6 +1045,14 @@ export function WorkspaceApp() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button aria-label={muted ? "Unmute channel" : "Mute channel"} title={muted ? "Show unread count on this device" : "Mute unread count on this device"}
+              aria-pressed={muted} onClick={() => {
+                if (muteKey) localStorage.setItem(muteKey, muted ? "0" : "1");
+                setMuted(!muted); setUnread(0);
+                notify(muted ? "Channel unmuted" : "Unread count muted on this device");
+              }}>{muted ? <BellOff size={16}/> : <Bell size={16}/>}</button>
+            <button aria-label="Search messages" title="Search messages" onClick={() => { setSearchOpen(!searchOpen); setSearch(""); }}><Search size={17}/></button>
+            <button aria-label="Pinned messages" aria-pressed={onlyPins} title="Pinned messages" onClick={() => setOnlyPins(!onlyPins)}><Pin size={17}/></button>
             {/* Live Turn Queue & Budget Telemetry Pill */}
             <div
               className="hidden lg:flex items-center gap-2 px-2.5 py-1 rounded-full border text-[11px] font-mono"
@@ -926,7 +1086,7 @@ export function WorkspaceApp() {
             <div className="flex items-center gap-1">
               {[
                 { tab: "artifacts" as DrawerTab, icon: FileCode2, title: "Artifacts Canvas" },
-                { tab: "kb" as DrawerTab, icon: BookOpen, title: "Knowledge Base (RAG)" },
+                { tab: "kb" as DrawerTab, icon: BookOpen, title: "Shared resources" },
                 { tab: "mcp" as DrawerTab, icon: PlugZap, title: "MCP Inspector" },
                 { tab: "digest" as DrawerTab, icon: Sparkles, title: "Digest & Forks" },
               ].map((b) => (
@@ -938,6 +1098,7 @@ export function WorkspaceApp() {
                     else {
                       setDrawerOpen(true);
                       setDrawerTab(b.tab);
+                      if (b.tab === "kb") openLibrary();
                     }
                   }}
                   title={b.title}
@@ -955,9 +1116,19 @@ export function WorkspaceApp() {
           </div>
         </header>
 
+        {(searchOpen || onlyPins) && <div className="flex items-center px-4 gap-3 py-2 text-xs border-b">
+          {searchOpen && <input autoFocus placeholder="Search this channel" className="min-w-0 flex-1 rounded-md bg-[var(--bg-elevated)] px-3 py-2" value={search} onChange={(e) => setSearch(e.target.value)} />}
+          <span>{filtered.length} {onlyPins ? "pinned" : "results"}</span>
+          <button aria-label="Clear filters" onClick={() => { setOnlyPins(false); setSearchOpen(false); setSearch(""); }}><X size={16}/></button>
+        </div>}
         {/* Message Timeline */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4">
-          {messages.map((msg) => {
+        <div className="channel-feed flex-1 overflow-y-auto overflow-x-hidden py-4">
+          {!filtered.length && <div className="p-6 space-y-2">
+            <Hash size={40} className="text-[var(--text-muted)]"/>
+            <h2 className="text-xl font-bold">{search || onlyPins ? "No matches" : activeRoom ? `Welcome to #${activeRoom.name}` : "Start a project"}</h2>
+            <p className="text-sm text-[var(--text-secondary)]">{search || onlyPins ? "Try a different filter." : "Send a message to your team or choose a model to join in."}</p>
+          </div>}
+          {filtered.map((msg) => {
             // Render Arena Split Card once for its group
             if (msg.arenaSessionId) {
               if (renderedArenaIds.has(msg.arenaSessionId)) return null;
@@ -979,7 +1150,7 @@ export function WorkspaceApp() {
                       {candidates.length} models compared
                     </span>
                   </div>
-                  <div className={`grid gap-3 ${candidates.length >= 2 ? "lg:grid-cols-2" : ""}`}>
+                  <div className={`grid grid-cols-1 gap-3 ${candidates.length >= 2 ? "lg:grid-cols-2" : ""}`}>
                     {candidates.map((cand) => {
                       const modelDef = resolveModel(cand.modelId);
                       const votes = arena?.votes?.[cand.id] ?? [];
@@ -988,7 +1159,7 @@ export function WorkspaceApp() {
                       return (
                         <div
                           key={cand.id}
-                          className="rounded-xl border p-3.5 flex flex-col justify-between gap-3"
+                          className="min-w-0 rounded-xl border p-3.5 flex flex-col justify-between gap-3"
                           style={{
                             background: isWinner ? "var(--accent-soft)" : "var(--bg-elevated)",
                             borderColor: isWinner ? "var(--accent)" : "var(--border-subtle)",
@@ -1059,6 +1230,7 @@ export function WorkspaceApp() {
               );
             }
 
+            const quoted = msg.metadata?.replyToId ? messages.find((m) => m.id === msg.metadata.replyToId) : undefined;
             const approval = approvalsByMsgId.get(msg.id);
             const isAssistant = msg.role === "assistant";
             const modelDef = isAssistant ? resolveModel(msg.modelId) : null;
@@ -1066,31 +1238,31 @@ export function WorkspaceApp() {
             return (
               <article
                 key={msg.id}
-                className={`rounded-2xl border p-4 transition-colors ${msg.isWhisper ? "border-dashed" : ""}`}
-                style={{
-                  background: msg.isWhisper ? "var(--whisper-bg)" : "var(--bg-surface)",
-                  borderColor: msg.isWhisper
-                    ? "var(--whisper-border)"
-                    : msg.isPinned
-                      ? "var(--accent-border)"
-                      : "var(--border-subtle)",
-                }}
+                id={msg.id}
+                className={`chat-row ${msg.isWhisper ? "whisper" : msg.isPinned ? "pinned" : ""}`}
               >
+                {quoted && <button className="flex items-center gap-2 max-w-full text-xs mb-1 text-[var(--text-muted)]"
+                  onClick={() => {
+                    setSearch(""); setSearchOpen(false); setOnlyPins(false);
+                    requestAnimationFrame(() => document.getElementById(quoted.id)?.scrollIntoView({block: "center"}));
+                  }}>
+                  <Reply size={14}/><span className="truncate">{quoted.authorName ?? resolveModel(quoted.modelId).shortLabel} · {quoted.content}</span>
+                </button>}
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <div
-                      className="h-6 w-6 rounded-full flex items-center justify-center text-[10px] font-semibold text-white shrink-0"
+                      className="chat-avatar rounded-full flex items-center justify-center font-semibold text-white shrink-0"
                       style={{
                         background: isAssistant ? modelDef?.badgeColor ?? "#0F766E" : msg.authorColor ?? "#2563EB",
                       }}
                     >
-                      {isAssistant ? (modelDef?.shortLabel.slice(0, 2) ?? "AI") : (msg.authorName?.slice(0, 1) ?? "U")}
+                      {isAssistant ? <Bot size={20}/> : (msg.authorName?.slice(0, 1) ?? "U")}
                     </div>
-                    <span className="text-xs font-semibold truncate">
+                    <span className="text-sm font-semibold truncate">
                       {isAssistant ? modelDef?.shortLabel ?? msg.modelId : msg.authorName ?? "Member"}
                     </span>
                     <span className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
-                      {isAssistant ? `@${msg.modelId}` : `@${msg.authorHandle ?? "user"}`}
+                      {isAssistant ? "AI" : ""}
                     </span>
                     {msg.isWhisper && (
                       <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border">
@@ -1104,7 +1276,7 @@ export function WorkspaceApp() {
                     )}
                     {Boolean(msg.metadata?.fallbackFrom) && (
                       <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
-                        fallback from @{String(msg.metadata.fallbackFrom)}
+                        fallback from {resolveModel(String(msg.metadata.fallbackFrom)).shortLabel}
                       </span>
                     )}
                   </div>
@@ -1127,10 +1299,10 @@ export function WorkspaceApp() {
                       </button>
                       {openMenuMessageId === msg.id && (
                         <div
-                          className="absolute right-0 top-7 z-30 w-48 rounded-xl border p-1.5 shadow-lg space-y-1"
+                          className="absolute right-0 top-7 z-30 w-52 rounded-xl border p-1.5 shadow-lg space-y-1"
                           style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
                         >
-                          <div className="flex items-center justify-between gap-0.5 px-1 py-1 border-b" style={{ borderColor: "var(--border-subtle)" }}>
+                          {!msg.isWhisper && <div className="flex items-center justify-between gap-0.5 px-1 py-1 border-b" style={{ borderColor: "var(--border-subtle)" }}>
                             {REACTION_EMOJIS.map((emoji) => {
                               const existing = msg.reactions.find((r) => r.emoji === emoji);
                               const reacted = existing?.userIds.includes(user.id);
@@ -1152,7 +1324,15 @@ export function WorkspaceApp() {
                                 </button>
                               );
                             })}
-                          </div>
+                          </div>}
+                          <button type="button" className="menu-action" onClick={() => {
+                            setReply(msg); setForkParent(null); setOpenMenuMessageId(null);
+                            if (msg.isWhisper) setIsWhisper(true);
+                            inputRef.current?.focus();
+                          }}><Reply size={14}/> Reply</button>
+                          {role !== "guest" && !msg.isWhisper && msg.content.length >= 10 && <button type="button" className="menu-action" onClick={() => void saveSource(msg)}>
+                            <BookmarkPlus size={14}/> Save to project
+                          </button>}
                           {msg.isWhisper && (
                             <button
                               type="button"
@@ -1170,7 +1350,7 @@ export function WorkspaceApp() {
                           <button
                             type="button"
                             onClick={() => {
-                              setForkParent(msg);
+                              setForkParent(msg); setReply(null); if (msg.isWhisper) setIsWhisper(true);
                               setOpenMenuMessageId(null);
                               inputRef.current?.focus();
                             }}
@@ -1179,7 +1359,7 @@ export function WorkspaceApp() {
                             <GitBranch className="h-3.5 w-3.5" />
                             Fork
                           </button>
-                          {isAdmin && (
+                          {isAdmin && !msg.isWhisper && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1305,31 +1485,15 @@ export function WorkspaceApp() {
 
         {/* Composer */}
         <footer className="border-t p-3 sm:px-6 sm:py-3.5 shrink-0 relative" style={{ background: "var(--bg-surface)" }}>
-          {mentionSuggestions.length > 0 && (
-            <div
-              className="absolute bottom-full left-4 mb-2 w-72 rounded-xl border shadow-xl p-1.5 z-30"
-              style={{ background: "var(--bg-surface)" }}
-            >
-              {mentionSuggestions.map((s) => (
-                <button
-                  key={s.token}
-                  type="button"
-                  onClick={() => {
-                    setComposer((c) => c.replace(/@[a-zA-Z0-9_-]*$/, `${s.token} `));
-                    inputRef.current?.focus();
-                  }}
-                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2 font-medium">
-                    <span className="h-2 w-2 rounded-full" style={{ background: s.color }} />
-                    {s.token}
-                  </span>
-                  <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>{s.sub}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
+          {typing.length > 0 && <span className="text-[11px] text-[var(--text-secondary)]" role="status">{typing.join(", ")} {typing.length === 1 ? "is" : "are"} typing…</span>}
+          {reply && <div className="flex justify-between gap-2 text-xs mb-2 text-[var(--text-secondary)]">
+            <span className="truncate">Replying to {reply.authorName ?? resolveModel(reply.modelId).shortLabel} · {reply.content}</span>
+            <button aria-label="Cancel reply" onClick={() => setReply(null)}><X size={14}/></button>
+          </div>}
+          {source && <div className="flex items-center gap-2 text-xs mb-2">
+            <Paperclip size={14}/><span className="truncate">{source.title}</span>
+            <button aria-label="Remove source" onClick={() => setSource(null)}><X size={14}/></button>
+          </div>}
           {forkParent && (
             <div className="mb-2 px-3 py-1.5 rounded-lg border flex items-center justify-between text-xs" style={{ background: "var(--bg-elevated)" }}>
               <span className="truncate">
@@ -1342,38 +1506,15 @@ export function WorkspaceApp() {
             </div>
           )}
 
-          {/* Quick model selector bar */}
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <div className="flex items-center gap-1 overflow-x-auto flex-nowrap min-w-0 pb-0.5">
-              {QUICK_MODELS.map((alias) => {
-                const m = resolveModel(alias);
-                const active = selectedModels.includes(alias);
-                return (
-                  <button
-                    key={alias}
-                    type="button"
-                    onClick={() => toggleQuickModel(alias)}
-                    className="shrink-0 px-2 py-0.5 rounded-full border text-[11px] font-medium transition cursor-pointer"
-                    style={{
-                      background: active ? m.badgeColor : "var(--bg-elevated)",
-                      color: active ? "#ffffff" : "var(--text-secondary)",
-                      borderColor: active ? m.badgeColor : "var(--border-subtle)",
-                    }}
-                  >
-                    @{alias}
-                  </button>
-                );
-              })}
-              {selectedModels.length >= 2 && (
-                <span className="text-[10px] font-mono ml-1" style={{ color: "var(--accent)" }}>
-                  Arena ({selectedModels.length})
-                </span>
-              )}
-            </div>
-
+          <div className="flex items-center gap-2 mb-1">
+            <ModelPicker available={available} selected={selectedModels}
+              onChange={(models) => { setSelectedModels(models); if (!models.length) { setPersona(null); setSource(null); } }}
+              onKeys={() => { setSettingsTab("vault"); setSettingsOpen(true); }} />
+            {persona && <button className="flex items-center gap-1 text-xs" onClick={() => setPersona(null)}>{persona}<X size={12}/></button>}
+            <span className="flex-1"/>
             <button
               type="button"
-              onClick={() => setIsWhisper((v) => !v)}
+              onClick={toggleWhisper}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium cursor-pointer"
               style={{
                 background: isWhisper ? "var(--whisper-bg)" : "transparent",
@@ -1386,14 +1527,16 @@ export function WorkspaceApp() {
             </button>
           </div>
 
-          <div className="flex items-end gap-2">
+          <div className="composer-box flex items-center gap-2">
+            <button aria-label="Open shared resources" title="Open shared resources" onClick={openLibrary}><Paperclip size={19} /></button>
             <textarea
               ref={inputRef}
-              rows={2}
+              rows={1}
+              disabled={!activeRoomId}
               value={composer}
-              onChange={(e) => setComposer(e.target.value)}
+              onChange={(e) => typeMessage(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void sendMessage();
                 }
@@ -1401,12 +1544,12 @@ export function WorkspaceApp() {
               placeholder={
                 isWhisper
                   ? "Ask AI privately using this room's context (hidden from other members)…"
-                  : "Message the room, or tag @demo-gemini @demo-claude for side-by-side Arena…"
+                  : `Message the room · #${activeRoom?.name ?? ""}`
               }
               className="flex-1 resize-none rounded-xl border px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-teal-500/30"
               style={{ background: isWhisper ? "var(--whisper-bg)" : "var(--bg-canvas)" }}
             />
-            {streamLock.status === "streaming" ? (
+            {streamLock.status === "streaming" && selectedModels.length && !isWhisper ? (
               <button
                 type="button"
                 onClick={() => void stopGeneration()}
@@ -1418,7 +1561,7 @@ export function WorkspaceApp() {
             ) : (
               <button
                 type="button"
-                disabled={sending || !composer.trim()}
+                disabled={!activeRoomId || sending || !composer.trim()}
                 onClick={() => void sendMessage()}
                 className="h-11 px-4 rounded-xl text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                 style={{ background: "var(--accent)" }}
@@ -1434,17 +1577,25 @@ export function WorkspaceApp() {
       {/* Right Split Drawer */}
       {activeRoom && activeWorkspace && (
         <RightDrawer
+          key={activeRoom.id}
           open={drawerOpen}
           tab={drawerTab}
           onTabChange={setDrawerTab}
           onClose={() => setDrawerOpen(false)}
           roomId={activeRoom.id}
           workspaceId={activeWorkspace.id}
-          role={role}
+          role={activeWorkspace.role}
           artifacts={artifacts}
           selectedArtifactId={selectedArtifactId}
           onSelectArtifact={setSelectedArtifactId}
           resources={resources}
+          onUseSource={(file) => {
+            if (!available.length) return notify("Connect a provider first.");
+            setSource(file); setPersona(null);
+            if (file.visibility === "private") setIsWhisper(true);
+            if (!selectedModels.length) setSelectedModels([available[0]!]);
+            setDrawerOpen(false); inputRef.current?.focus();
+          }}
           activeCitation={activeCitation}
           onClearCitation={() => setActiveCitation(null)}
           connectors={connectors}
@@ -1464,12 +1615,15 @@ export function WorkspaceApp() {
 
       {activeWorkspace && (
         <SettingsModal
+          key={`settings-${activeRoomId ?? activeWorkspace.id}`}
+          privateChannel={activeRoom?.isPrivate ? activeRoom : undefined}
+          available={available}
           open={settingsOpen}
           tab={settingsTab}
           onTabChange={setSettingsTab}
           onClose={() => setSettingsOpen(false)}
           workspace={activeWorkspace}
-          role={role}
+          role={activeWorkspace.role}
           members={members}
           personas={personas}
           onUpdated={() => {
@@ -1485,15 +1639,14 @@ export function WorkspaceApp() {
         rooms={workspaceRooms}
         personas={personas}
         onSelectRoom={(id) => setActiveRoomId(id)}
-        onInsertMention={(tok) => {
-          setComposer((c) => `${c}${c ? " " : ""}${tok}`);
-          inputRef.current?.focus();
-        }}
+        available={available}
+        onModel={(alias) => { setSelectedModels([alias]); inputRef.current?.focus(); }}
+        onPersona={selectPersona}
         onOpenDrawer={(t) => {
           setDrawerOpen(true);
           setDrawerTab(t);
         }}
-        onToggleWhisper={() => setIsWhisper((v) => !v)}
+        onToggleWhisper={toggleWhisper}
         onGenerateDigest={() => void handleGenerateDigest()}
         onOpenSettings={(t) => {
           setSettingsOpen(true);

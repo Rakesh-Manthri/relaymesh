@@ -19,6 +19,7 @@ export async function PATCH(
     const db = getDb();
 
     const patch: Partial<typeof workspaces.$inferInsert> = {};
+    if (body.instructions !== undefined) patch.instructions = body.instructions;
     if (body.allowedModels !== undefined) patch.allowedModels = body.allowedModels;
     if (body.defaultModel !== undefined) patch.defaultModel = body.defaultModel;
     if (body.summaryModel !== undefined) patch.summaryModel = body.summaryModel;
@@ -42,7 +43,7 @@ export async function PATCH(
       action: "workspace.settings_updated",
       targetType: "workspace",
       targetId: workspaceId,
-      metadata: patch,
+      metadata: { ...patch, instructions: undefined },
     });
 
     return jsonOk({ workspace: updated });

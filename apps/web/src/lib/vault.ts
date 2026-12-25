@@ -1,5 +1,5 @@
-import { and, eq, isNull } from "drizzle-orm";
-import { decryptSecret, type ProviderId } from "@relaymesh/shared";
+import { and, eq, isNull, or } from "drizzle-orm";
+import { MODEL_CATALOG, decryptSecret, type ProviderId } from "@relaymesh/shared";
 import { getDb } from "@/db";
 import { apiKeys } from "@/db/schema";
 import { getEnv } from "./env";
@@ -98,4 +98,24 @@ export async function resolveProviderApiKey(
   }
 
   return null;
+}
+
+// Return only configured, permitted aliases. Never expose vault data to the picker.
+export async function availableModelAliases(workspaceId: string, userId: string, allowed: string[]) {
+  const env = getEnv();
+  const configured = await getDb().select({ provider: apiKeys.provider }).from(apiKeys).where(and(
+    eq(apiKeys.workspaceId, workspaceId),
+    eq(apiKeys.isActive, true),
+    or(isNull(apiKeys.ownerUserId), eq(apiKeys.ownerUserId, userId)),
+  ));
+  const providers = new Set(configured.map((key) => key.provider));
+  const defaults: Record<ProviderId, string | undefined> = {
+    demo: "enabled", gemini: env.GEMINI_API_KEY, openai: env.OPENAI_API_KEY,
+    anthropic: env.ANTHROPIC_API_KEY, groq: env.GROQ_API_KEY,
+    openrouter: env.OPENROUTER_API_KEY, ollama: process.env.OLLAMA_BASE_URL,
+  };
+  return MODEL_CATALOG.filter((m) =>
+    (!allowed.length || allowed.includes(m.alias) || allowed.includes(m.id)) &&
+    (providers.has(m.provider) || defaults[m.provider])
+  ).map((m) => m.alias);
 }

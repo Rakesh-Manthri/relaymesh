@@ -71,6 +71,7 @@ export const workspaces = pgTable(
     name: text("name").notNull(),
     slug: text("slug").notNull(),
     description: text("description").notNull().default(""),
+    instructions: text("instructions").notNull().default(""),
     allowedModels: jsonb("allowed_models")
       .$type<string[]>()
       .notNull()
@@ -346,7 +347,8 @@ export const resources = pgTable(
     mimeType: text("mime_type").notNull(),
     sizeBytes: integer("size_bytes").notNull(),
     storageKey: text("storage_key").notNull(),
-    visibility: text("visibility").$type<"room" | "private">().notNull().default("room"),
+    visibility: text("visibility").$type<"room" | "private" | "project">().notNull().default("room"),
+    originalBytes: customType<{ data: Buffer }>({ dataType: () => "bytea" })("original_bytes"),
     rawContentFallback: text("raw_content_fallback"),
     chunkCount: integer("chunk_count").notNull().default(0),
     status: text("status").$type<"processing" | "ready" | "error">().notNull().default("ready"),

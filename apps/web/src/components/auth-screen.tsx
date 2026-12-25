@@ -96,31 +96,31 @@ export function AuthScreen({ onSuccess }: { onSuccess: () => void }) {
               Multiplayer AI rooms for teams that build together.
             </h1>
             <p className="text-base leading-relaxed max-w-xl" style={{ color: "var(--text-secondary)" }}>
-              One open-source workspace where humans, multiple AI models, strictly room-scoped
-              knowledge bases, and approval-gated MCP tools stream in sync. Zero subscription lock-in.
+              Organize conversations in project channels. Share files with your team, compare models,
+              and decide together which answers to keep.
             </p>
 
             <div className="grid sm:grid-cols-2 gap-3 pt-2">
               {[
                 {
                   icon: Users,
-                  title: "Live Fan-Out & Turn Locks",
-                  desc: "Single LLM invocation streamed identically to every member with Model Arena voting.",
+                  title: "Live group chat",
+                  desc: "Reply to teammates, react to messages and vote on answers side by side.",
                 },
                 {
                   icon: KeyRound,
-                  title: "Dual-Scope BYOK Vault",
-                  desc: "Pool personal or workspace free-tier keys encrypted with AES-256-GCM and 429 fallback.",
+                  title: "Your choice of models",
+                  desc: "Connect a provider or try demo models without adding a key.",
                 },
                 {
                   icon: ShieldCheck,
-                  title: "HITL-Gated MCP v2 Tools",
-                  desc: "Personal credentials stay isolated; mutating tools pause for Admin Approve Once cards.",
+                  title: "Tool approvals",
+                  desc: "Review actions before connected tools make changes.",
                 },
                 {
                   icon: Lock,
-                  title: "Private Whispers & Scoped RAG",
-                  desc: "Draft privately using room files, or verify every answer with [1] chunk citations.",
+                  title: "Private drafts",
+                  desc: "Ask privately using shared files. Choose what to post back to the channel.",
                 },
               ].map((item) => (
                 <div

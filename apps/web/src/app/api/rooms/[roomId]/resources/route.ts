@@ -1,11 +1,12 @@
-import { and, desc, eq, or } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { CreateResourceNoteSchema } from "@relaymesh/shared";
 import { getDb } from "@/db";
 import { resources } from "@/db/schema";
 import { requireRoomAccess, requireUser } from "@/lib/auth";
 import { logAuditEvent } from "@/lib/audit";
-import { handleApiError, HttpError, jsonOk } from "@/lib/http";
-import { deleteRoomResource, ingestRoomResource } from "@/lib/rag";
+import { handleApiError, HttpError, jsonOk, parseJsonBody } from "@/lib/http";
+import { deleteRoomResource, ingestRoomResource, listResources, visibleResources } from "@/lib/rag";
+import { z } from "zod";
 import { broadcastEvent } from "@/lib/realtime";
 
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MB serverless body limit safety
@@ -18,31 +19,27 @@ export async function GET(
     const user = await requireUser(req);
     const { roomId } = await context.params;
     const { room } = await requireRoomAccess(user.id, roomId, "room:view");
-    const db = getDb();
-
-    const rows = await db
-      .select({
-        id: resources.id,
-        title: resources.title,
-        filename: resources.filename,
-        mimeType: resources.mimeType,
-        sizeBytes: resources.sizeBytes,
-        visibility: resources.visibility,
-        chunkCount: resources.chunkCount,
-        status: resources.status,
-        createdAt: resources.createdAt,
-      })
-      .from(resources)
-      .where(
-        and(
-          eq(resources.workspaceId, room.workspaceId),
-          eq(resources.roomId, room.id),
-          or(eq(resources.visibility, "room"), eq(resources.uploadedBy, user.id)),
-        ),
-      )
-      .orderBy(desc(resources.createdAt));
-
-    return jsonOk({ resources: rows });
+    const download = new URL(req.url).searchParams.get("download");
+    if (download) {
+      const id = z.string().uuid().parse(download);
+      const [file] = await getDb().select({
+        filename: resources.filename, bytes: resources.originalBytes,
+        text: resources.rawContentFallback, mime: resources.mimeType, size: resources.sizeBytes,
+      }).from(resources).where(and(
+        eq(resources.id, id), visibleResources(room.workspaceId, room.id, user.id),
+      ));
+      if (!file) throw new HttpError(404, "File unavailable. Ask a member to upload it again.", "NOT_FOUND");
+      const bytes = file.bytes ?? (file.text && file.mime !== "application/pdf" &&
+        Buffer.byteLength(file.text) === file.size ? Buffer.from(file.text) : null);
+      if (!bytes) throw new HttpError(410, "Original file unavailable. Please upload it again.", "FILE_UNAVAILABLE");
+      return new Response(new Uint8Array(bytes), { headers: {
+        "content-type": "application/octet-stream",
+        "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+        "x-content-type-options": "nosniff",
+        "cache-control": "private, no-store",
+      } });
+    }
+    return jsonOk({ resources: await listResources(room.workspaceId, room.id, user.id) });
   } catch (err) {
     return handleApiError(err);
   }
@@ -62,7 +59,7 @@ export async function POST(
     let filename = "";
     let mimeType = "text/plain";
     let buffer: Buffer;
-    let visibility: "room" | "private" = "room";
+    let visibility: "room" | "private" | "project" = "room";
 
     if (contentType.includes("multipart/form-data")) {
       const form = await req.formData();
@@ -75,11 +72,11 @@ export async function POST(
       }
       filename = file.name || "document.txt";
       mimeType = file.type || "text/plain";
-      title = String(form.get("title") || filename).trim();
-      visibility = form.get("visibility") === "private" ? "private" : "room";
+      title = z.string().trim().min(1).max(255).parse(form.get("title") || filename);
+      visibility = z.enum(["room", "private", "project"]).parse(form.get("visibility") ?? "room");
       buffer = Buffer.from(await file.arrayBuffer());
     } else {
-      const raw = (await req.json()) as Record<string, unknown>;
+      const raw = await parseJsonBody<Record<string, unknown>>(req);
       const parsed = CreateResourceNoteSchema.parse({ ...raw, roomId });
       title = parsed.title;
       filename = parsed.filename ?? `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.md`;
@@ -109,7 +106,7 @@ export async function POST(
       metadata: { filename: resource.filename, chunkCount: resource.chunkCount, visibility },
     });
 
-    await broadcastEvent(room.workspaceId, room.id, {
+    if (visibility !== "private") await broadcastEvent(room.workspaceId, room.id, {
       type: "resource:indexed",
       roomId: room.id,
       workspaceId: room.workspaceId,
@@ -135,13 +132,15 @@ export async function DELETE(
   try {
     const user = await requireUser(req);
     const { roomId } = await context.params;
-    const { room } = await requireRoomAccess(user.id, roomId, "rag:delete");
+    const { room, workspaceRole } = await requireRoomAccess(user.id, roomId, "room:view");
+    const onlyPrivate = workspaceRole !== "admin" && workspaceRole !== "owner";
 
     const url = new URL(req.url);
     const resourceId = url.searchParams.get("resourceId");
     if (!resourceId) throw new HttpError(400, "resourceId is required", "MISSING_ID");
 
-    const ok = await deleteRoomResource(room.workspaceId, room.id, resourceId);
+    const ok = await deleteRoomResource(room.workspaceId, room.id, z.string().uuid().parse(resourceId), user.id, onlyPrivate);
+    if (!ok && onlyPrivate) throw new HttpError(403, "You can only delete your private files.", "FORBIDDEN");
     if (!ok) throw new HttpError(404, "Resource not found in this room", "NOT_FOUND");
 
     await logAuditEvent({

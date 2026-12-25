@@ -16,7 +16,7 @@ async function migrate() {
   });
 
   try {
-    for (const file of ["0000_init.sql", "0001_fk_indexes.sql"]) {
+    for (const file of ["0000_init.sql", "0001_fk_indexes.sql", "0002_projects.sql"]) {
       const sqlPath = resolve(process.cwd(), "drizzle", file);
       const sql = readFileSync(sqlPath, "utf8");
       await pool.query(sql);

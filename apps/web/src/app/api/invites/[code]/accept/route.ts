@@ -79,6 +79,7 @@ export async function POST(
 
     return jsonOk({
       ok: true,
+      userId: user.id,
       workspaceId: invite.workspaceId,
       roomId: invite.roomId,
       role: invite.role,

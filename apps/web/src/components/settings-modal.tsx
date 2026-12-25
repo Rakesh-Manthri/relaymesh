@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { MODEL_CATALOG } from "@relaymesh/shared";
+import { MODEL_CATALOG } from "@relaymesh/shared/browser";
 import {
   Activity,
   Bot,
@@ -54,6 +54,8 @@ export function SettingsModal({
   onTabChange,
   onClose,
   workspace,
+  available,
+  privateChannel,
   role,
   members,
   personas,
@@ -64,6 +66,8 @@ export function SettingsModal({
   onTabChange: (t: SettingsTab) => void;
   onClose: () => void;
   workspace: WorkspaceDTO;
+  available: string[];
+  privateChannel?: { id: string; name: string };
   role: Role;
   members: MemberDTO[];
   personas: PersonaDTO[];
@@ -87,8 +91,10 @@ export function SettingsModal({
   const [pSlug, setPSlug] = useState("");
   const [pName, setPName] = useState("");
   const [pPrompt, setPPrompt] = useState("");
-  const [pModel, setPModel] = useState("demo-gemini");
+  const [pModel, setPModel] = useState("");
+  const personaModel = available.includes(pModel) ? pModel : available[0] ?? "";
 
+  const [instructions, setInstructions] = useState(workspace.instructions);
   const [tokenLimit, setTokenLimit] = useState(String(workspace.dailyTokenLimit));
   const [reqLimit, setReqLimit] = useState(String(workspace.dailyRequestLimit));
   const [auditFilter, setAuditFilter] = useState("");
@@ -153,11 +159,13 @@ export function SettingsModal({
     setKeyValue("");
     setNotice("Key encrypted with AES-256-GCM and saved.");
     void loadTabData("vault");
+    onUpdated();
   };
 
   const deleteKey = async (keyId: string) => {
     await fetch(`/api/workspaces/${workspace.id}/keys?keyId=${keyId}`, { method: "DELETE" });
     void loadTabData("vault");
+    onUpdated();
   };
 
   const createInvite = async () => {
@@ -165,14 +173,14 @@ export function SettingsModal({
     const res = await fetch(`/api/workspaces/${workspace.id}/invites`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ role: inviteRole, maxUses: 5, expiresInHours: 72 }),
+      body: JSON.stringify({ roomId: privateChannel?.id, role: inviteRole, maxUses: 5, expiresInHours: 72 }),
     });
-    const data = (await res.json()) as { inviteUrl?: string; error?: string };
+    const data = (await res.json()) as { code?: string; inviteUrl?: string; error?: string };
     if (!res.ok) {
       setNotice(data.error ?? "Failed to create invite");
       return;
     }
-    setLastInviteUrl(data.inviteUrl ?? null);
+    setLastInviteUrl(data.code ? `${window.location.origin}/invite/${data.code}` : data.inviteUrl ?? null);
     void loadTabData("members");
   };
 
@@ -199,7 +207,7 @@ export function SettingsModal({
         slug: pSlug.toLowerCase().trim(),
         name: pName.trim(),
         systemPrompt: pPrompt.trim(),
-        defaultModel: pModel,
+        defaultModel: personaModel,
         ragEnabled: true,
       }),
     });
@@ -221,21 +229,22 @@ export function SettingsModal({
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
+        instructions,
         dailyTokenLimit: Number.parseInt(tokenLimit, 10),
         dailyRequestLimit: Number.parseInt(reqLimit, 10),
       }),
     });
     if (res.ok) {
-      setNotice("Workspace quotas updated.");
+      setNotice("Project settings saved.");
       onUpdated();
-    }
+    } else setNotice("Could not save project settings. Check the limits.");
   };
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof KeyRound; adminOnly?: boolean }> = [
     { id: "vault", label: "BYOK Vault", icon: KeyRound },
     { id: "members", label: "Members & Invites", icon: Users },
     { id: "personas", label: "Personas", icon: Bot },
-    { id: "governance", label: "Quotas", icon: Settings, adminOnly: true },
+    { id: "governance", label: "Project", icon: Settings, adminOnly: true },
     { id: "audit", label: "Audit Log", icon: Activity, adminOnly: true },
   ];
 
@@ -419,7 +428,7 @@ export function SettingsModal({
                 <div className="space-y-2.5 pt-3 border-t">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-                      Signed Expiring Invites
+                      {privateChannel ? `Invite to project and #${privateChannel.name}` : "Invite to project"}
                     </h3>
                     <div className="flex items-center gap-2">
                       <select
@@ -443,6 +452,7 @@ export function SettingsModal({
                       </button>
                     </div>
                   </div>
+                  <p className="text-xs text-[var(--text-muted)]">Up to five uses over 72 hours. New members can access all public channels and project files.</p>
                   {lastInviteUrl && (
                     <div className="flex items-center gap-2 rounded-lg border p-2.5 text-xs font-mono" style={{ background: "var(--accent-soft)" }}>
                       <span className="truncate flex-1">{lastInviteUrl}</span>
@@ -488,7 +498,7 @@ export function SettingsModal({
                     <div className="flex items-center gap-2">
                       <span className="h-2.5 w-2.5 rounded-full" style={{ background: p.avatarColor }} />
                       <span className="text-xs font-semibold">{p.name}</span>
-                      <span className="text-[10px] font-mono" style={{ color: "var(--text-muted)" }}>@{p.slug}</span>
+                      <span className="text-[10px] font-mono" style={{ color: "var(--text-muted)" }}>{p.slug}</span>
                     </div>
                     <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>{p.description}</p>
                     <div className="text-[10px] font-mono" style={{ color: "var(--text-muted)" }}>
@@ -518,12 +528,12 @@ export function SettingsModal({
                       style={{ background: "var(--bg-surface)" }}
                     />
                     <select
-                      value={pModel}
+                      value={personaModel}
                       onChange={(e) => setPModel(e.target.value)}
                       className="px-2.5 py-1.5 text-xs rounded border"
                       style={{ background: "var(--bg-surface)" }}
                     >
-                      {MODEL_CATALOG.map((m) => (
+                      {MODEL_CATALOG.filter((m) => available.includes(m.alias)).map((m) => (
                         <option key={m.alias} value={m.alias}>{m.shortLabel}</option>
                       ))}
                     </select>
@@ -547,6 +557,12 @@ export function SettingsModal({
 
           {tab === "governance" && isAdmin && (
             <form onSubmit={saveGovernance} className="space-y-3 max-w-md">
+              <label className="block text-sm font-semibold">Project instructions
+                <textarea rows={5} maxLength={4000} value={instructions} onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="How should models respond across this project?"
+                  className="mt-2 block w-full rounded-lg border p-3 text-sm font-normal bg-[var(--bg-elevated)]" />
+              </label>
+              <p className="text-xs text-[var(--text-secondary)]">Shared with members and included in model prompts across every channel. Keep secrets out.</p>
               <div>
                 <label className="block text-xs font-medium mb-1">Workspace Daily Token Limit</label>
                 <input
@@ -568,7 +584,7 @@ export function SettingsModal({
                 />
               </div>
               <button type="submit" className="px-4 py-2 rounded-lg text-xs font-medium text-white cursor-pointer" style={{ background: "var(--accent)" }}>
-                Save Quotas
+                Save project settings
               </button>
             </form>
           )}

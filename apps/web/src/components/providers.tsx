@@ -30,11 +30,11 @@ export function Providers({ children }: { children: ReactNode }) {
       }),
   );
 
-  const [theme, setTheme] = useState<Theme>("light");
+  const [theme, setTheme] = useState<Theme>("dark");
 
   useEffect(() => {
     const saved = window.localStorage.getItem("relaymesh-theme");
-    const next: Theme = saved === "dark" ? "dark" : "light";
+    const next: Theme = saved === "light" ? "light" : "dark";
     document.documentElement.classList.toggle("dark", next === "dark");
     queueMicrotask(() => setTheme(next));
   }, []);

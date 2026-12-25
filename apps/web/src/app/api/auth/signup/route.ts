@@ -74,7 +74,7 @@ export async function POST(req: Request) {
         workspaceId: ws!.id,
         name: "general",
         slug: "general",
-        description: "Main multiplayer AI room — invite teammates or tag @demo-gemini.",
+        description: "Main multiplayer AI room — invite teammates or choose a model.",
         isPrivate: false,
         createdBy: user!.id,
       })

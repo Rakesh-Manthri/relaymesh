@@ -262,10 +262,10 @@ async function seed() {
 RelayMesh runs every LLM streaming endpoint on the Node.js runtime (Fluid Compute compatible) with unbuffered ReadableStream SSE responses. It sets Cache-Control: no-cache, no-transform and X-Accel-Buffering: no so reverse proxies never buffer tokens.
 
 ## Realtime Fan-Out Contract
-When a member invokes @gemini, @gpt, @claude, or @demo-gemini, the backend runs a single LLM invocation, acquires a per-room stream lock in stream_locks, persists deltas, and fans out chunks identically to all connected clients via Supabase Realtime Broadcast (cloud) or Redis Pub/Sub (Docker Compose).
+When a member selects a model, the backend runs a single LLM invocation, acquires a per-room stream lock in stream_locks, persists deltas, and fans out chunks identically to all connected clients via Supabase Realtime Broadcast (cloud) or Redis Pub/Sub (Docker Compose).
 
 ## Hard RAG Isolation Policy
-Every pgvector cosine similarity query MUST filter by BOTH workspace_id AND room_id. Cross-room retrieval is forbidden by design. Every retrieved chunk returns citation metadata including resource title, filename, heading, and exact chunk snippet.`,
+Every retrieval checks workspace membership and file visibility. Only explicitly shared project resources can be retrieved across channels. Every retrieved chunk returns citation metadata including resource title, filename, heading, and exact chunk snippet.`,
   });
 
   await seedKnowledgeDoc({
@@ -326,7 +326,7 @@ Rotate ENCRYPTION_KEY and SESSION_SECRET every 90 days. Verify zero plaintext BY
         authorUserId: admin.id,
         role: "user",
         content:
-          "Welcome to RelayMesh HQ! @demo-gemini @demo-claude compare our serverless streaming architecture and include a Mermaid flow diagram.",
+          "Welcome to RelayMesh HQ! Compare our serverless streaming architecture and include a Mermaid flow diagram.",
         status: "complete",
         tokenCount: 24,
       })
@@ -356,11 +356,11 @@ flowchart LR
   RT --> U2["Member B"]
 \`\`\`
 
-Every RAG search is strictly isolated to \`workspace_id + room_id\` before emitting inline citations [1].`;
+Every source search checks project and channel visibility before emitting inline citations [1].`;
 
     const claudeText = `From a **security & concurrency** standpoint, two invariants matter most:
 
-1. **Turn Serialization:** \`stream_locks\` prevents interleaved responses when two members tag models simultaneously [1].
+1. **Turn Serialization:** \`stream_locks\` prevents interleaved responses when two members select models simultaneously [1].
 2. **Scoped Credentials & HITL:** Workspace vs. personal BYOK keys remain AES-256-GCM encrypted at rest, and mutating MCP tools pause until an Admin approves once.`;
 
     const [m1] = await db
@@ -442,7 +442,7 @@ Every RAG search is strictly isolated to \`workspace_id + room_id\` before emitt
       authorUserId: maya.id,
       role: "user",
       content:
-        "Ready for v0.1.0 release checks. Use the MCP Inspector or ask `@demo-gemini create deployment ticket for relaymesh-web v0.1.0 production` to test HITL approval!",
+        "Ready for v0.1.0 release checks. Use the MCP Inspector or select Demo Gemini and ask `create deployment ticket for relaymesh-web v0.1.0 production` to test HITL approval!",
       status: "complete",
       tokenCount: 28,
     });

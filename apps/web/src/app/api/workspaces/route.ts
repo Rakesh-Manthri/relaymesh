@@ -22,6 +22,7 @@ export async function GET(req: Request) {
         name: workspaces.name,
         slug: workspaces.slug,
         description: workspaces.description,
+        instructions: workspaces.instructions,
         defaultModel: workspaces.defaultModel,
         summaryModel: workspaces.summaryModel,
         allowedModels: workspaces.allowedModels,

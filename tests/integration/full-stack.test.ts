@@ -26,10 +26,10 @@ import {
   workspaceMembers,
   workspaces,
 } from "@/db/schema";
-import { ingestRoomResource, retrieveRoomCitations } from "@/lib/rag";
+import { deleteRoomResource, listResources, ingestRoomResource, retrieveRoomCitations } from "@/lib/rag";
 import { broadcastEvent, getRealtimeAdapter, roomChannel, whisperChannel } from "@/lib/realtime";
 import { acquireRoomStreamLock, releaseRoomStreamLock } from "@/lib/stream-lock";
-import { resolveProviderApiKey } from "@/lib/vault";
+import { availableModelAliases, resolveProviderApiKey } from "@/lib/vault";
 import { discoverConnectorTools, executeConnectorTool } from "@/lib/mcp-client";
 
 process.env.DATABASE_URL =
@@ -214,6 +214,31 @@ describe("Layers 3-6: Database, Isolation, Realtime, Concurrency, MCP HITL & Sec
       topK: 5,
     });
     expect(hitsCrossWs).toHaveLength(0);
+  });
+
+  it("shares only explicitly published resources and checks scope before deletion", async () => {
+    const input = {
+      workspaceId: wsId, roomId: roomAId, uploadedBy: adminId, title: "Field manual",
+      filename: "manual.txt", mimeType: "text/plain", buffer: Buffer.from("Archive code: BASALT-774."),
+    };
+    const project = await ingestRoomResource({ ...input, visibility: "project" });
+    const personal = await ingestRoomResource({ ...input, visibility: "private" });
+    const channel = await ingestRoomResource(input);
+    const visible = await listResources(wsId, roomBId, memberId);
+    expect(visible.filter((file) => file.filename === input.filename).map((file) => file.id)).toEqual([project.id]);
+    const search = { workspaceId: wsId, roomId: roomBId, userId: memberId, query: "BASALT-774", resourceId: project.id };
+    expect((await retrieveRoomCitations(search))[0]?.snippet).toContain("BASALT-774");
+    expect(await retrieveRoomCitations({ ...search, workspaceId: wsOtherId })).toEqual([]);
+    const secret = { ...search, roomId: roomAId, resourceId: personal.id };
+    expect(await retrieveRoomCitations({ ...secret, includePrivate: true })).toEqual([]);
+    expect(await retrieveRoomCitations({ ...secret, userId: adminId })).toEqual([]);
+    expect(await retrieveRoomCitations({ ...secret, userId: adminId, includePrivate: true })).toHaveLength(1);
+    expect(await deleteRoomResource(wsOtherId, roomBId, project.id)).toBe(false);
+    expect(await deleteRoomResource(wsId, roomBId, channel.id)).toBe(false);
+    expect((await listResources(wsId, roomAId, adminId)).map((r) => r.id))
+      .toEqual(expect.arrayContaining([channel.id, project.id, personal.id]));
+    expect(await deleteRoomResource(wsId, roomBId, project.id)).toBe(true);
+    expect(await retrieveRoomCitations(search)).toEqual([]);
   });
 
   it("Layer 4a: Realtime fan-out delivers identical streamed chunks to multiple clients & isolates whispers", async () => {
@@ -467,6 +492,9 @@ describe("Layers 3-6: Database, Isolation, Realtime, Concurrency, MCP HITL & Sec
       keyHint: "sk-l••••9999",
     });
 
+    expect(await availableModelAliases(wsId, adminId, ["demo-gpt"])).toEqual(["demo-gpt"]);
+    expect(await availableModelAliases(wsId, adminId, ["gpt"])).toEqual(["gpt"]);
+    if (!process.env.OPENAI_API_KEY) expect(await availableModelAliases(wsId, memberId, ["gpt"])).toEqual([]);
     const memberResolved = await resolveProviderApiKey(wsId, memberId, "openai");
     expect(memberResolved).toBeNull(); // Member must NEVER receive Admin's personal BYOK key
 

@@ -35,6 +35,7 @@ export const CreateWorkspaceSchema = z.object({
 });
 
 export const UpdateWorkspaceSettingsSchema = z.object({
+  instructions: z.string().trim().max(4000).optional(),
   allowedModels: z.array(z.string().min(1).max(64)).min(1).max(20).optional(),
   defaultModel: z.string().min(1).max(64).optional(),
   summaryModel: z.string().min(1).max(64).optional(),
@@ -68,9 +69,11 @@ export const UpdateMemberRoleSchema = z.object({
 
 export const SendMessageSchema = z.object({
   roomId: z.string().uuid(),
-  content: z.string().min(1).max(16000),
+  content: z.string().trim().min(1).max(16000),
   parentMessageId: z.string().uuid().optional().nullable(),
-  selectedModels: z.array(z.string().min(1).max(64)).max(4).optional(),
+  replyToId: z.string().uuid().optional(),
+  resourceId: z.string().uuid().optional(),
+  selectedModels: z.array(z.string().min(1).max(64)).max(3).optional(),
   isWhisper: z.boolean().optional().default(false),
   personaSlug: z.string().max(40).optional().nullable(),
   useRag: z.boolean().optional().default(true),
@@ -124,7 +127,7 @@ export const CreateResourceNoteSchema = z.object({
   title: z.string().min(2).max(120),
   content: z.string().min(10).max(200_000),
   filename: z.string().min(1).max(120).optional(),
-  visibility: z.enum(["room", "private"]).optional().default("room"),
+  visibility: z.enum(["room", "private", "project"]).optional().default("room"),
 });
 
 export const CreateMcpConnectorSchema = z.object({

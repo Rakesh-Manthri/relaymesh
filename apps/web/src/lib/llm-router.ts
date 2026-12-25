@@ -26,6 +26,7 @@ export interface StreamGenerationInput {
   roomId: string;
   userId: string;
   requestedModelAlias: string;
+  availableModels?: string[];
   systemPrompt: string;
   messages: Array<{ role: "user" | "assistant"; content: string }>;
   userPrompt: string;
@@ -144,9 +145,9 @@ export function buildDemoResponse(
       ? `\n\nGrounded in **${citations[0]!.resourceTitle}** (\`${citations[0]!.filename}\`)${citeTag}${citations[1] ? ` and **${citations[1]!.resourceTitle}** [2]` : ""}.`
       : "";
 
-  const personaPrefix = personaSlug ? `**[Persona: @${personaSlug}]** ` : "";
+  const personaPrefix = personaSlug ? `**[Persona: ${personaSlug}]** ` : "";
   const fallbackBanner = fallbackFrom
-    ? `> _Auto-fallback active: \`@${fallbackFrom}\` hit a 429 rate limit, seamlessly routed to \`@${model.alias}\`._\n\n`
+    ? `> _Auto-fallback active: \`${fallbackFrom}\` hit a 429 rate limit, seamlessly routed to \`${model.alias}\`._\n\n`
     : "";
 
   if (lower.includes("mermaid") || lower.includes("diagram") || lower.includes("architecture")) {
@@ -228,7 +229,7 @@ I reviewed the room context and your prompt (_"${userPrompt.slice(0, 120)}"_). $
   }
 
 **Suggested next steps:**
-- Compare another perspective with \`@demo-gemini @demo-claude\` (Side-by-Side Arena).
+- Choose two models to compare perspectives (Side-by-Side Arena).
 - Toggle **Whisper** for a private draft before sharing to the room.
 - Use \`create deployment ticket\` to verify the inline MCP HITL approval gate.${citeNote}`;
 }
@@ -611,7 +612,7 @@ export async function generateStreamingResponse(
 ): Promise<StreamGenerationResult> {
   const primary = resolveModel(input.requestedModelAlias);
   const chain = [primary.alias, ...primary.fallbackAliases];
-  const uniqueChain = Array.from(new Set(chain));
+  const uniqueChain = [...new Set(chain)].filter((alias) => !input.availableModels || input.availableModels.includes(alias));
 
   const inputTokens =
     estimateTokens(input.systemPrompt) +
@@ -646,6 +647,7 @@ export async function generateStreamingResponse(
       input.userId,
       model.provider,
     );
+    if (!resolvedKey && input.availableModels) throw new Error(`NO_KEY:${model.provider}`);
     if (!resolvedKey) {
       // Transparently fall back to deterministic demo if no key exists for this alias
       if (idx < uniqueChain.length - 1) {

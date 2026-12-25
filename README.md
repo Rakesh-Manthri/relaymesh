@@ -15,7 +15,7 @@
 
 - **Multiplayer by default:** Consumer AI apps are single-player threads. RelayMesh gives teams, student squads, and engineering groups a real-time room where multiple humans and multiple AI models collaborate with speaker attribution (`[DisplayName (@handle)]: message`).
 - **Zero subscription lock-in (BYOK + Free Tiers):** Pool personal or workspace API keys (**Google Gemini AI Studio**, **OpenAI**, **Anthropic**, **Groq**, **OpenRouter**, or local **Ollama**) encrypted server-side with **AES-256-GCM**, plus automatic `429` fallback chains.
-- **Strictly isolated shared context:** Room knowledge bases run on PostgreSQL `pgvector` with mandatory `WHERE workspace_id = $1 AND room_id = $2` filtering and inline `[1]` source citation preview drawers.
+- **Strictly isolated shared context:** Every search checks the project. Channel and private sources stay in their original channel. Only explicitly shared project files can be retrieved in other channels.
 - **Safe shared MCP tooling:** Built on **MCP TypeScript SDK v2** (`@modelcontextprotocol/client` & `@modelcontextprotocol/server`), isolating personal connector credentials from other members and pausing every mutating tool behind an inline **Human-in-the-Loop (HITL) Approval Card**.
 
 ---
@@ -64,20 +64,33 @@ flowchart LR
 
 - **Real-Time Multi-User Chat:** Rooms, live presence indicators, atomic turn-taking lock/queue, Cancel/Stop generation, and structured speaker attribution.
 - **Governance & RBAC:** `Owner`, `Admin`, `Member`, and `Guest` roles, signed expiring invite links (with max uses & revocation), token/request quotas, model allowlists, and filterable Audit Logs.
-- **Multi-Model Router & Dual-Scope BYOK Vault:** `@gemini`, `@gpt`, `@claude`, `@groq`, `@openrouter`, `@ollama`, and deterministic `@demo-*` models with automatic `429` fallback and rolling context summarization.
-- **Room-Scoped `pgvector` RAG:** Upload PDF, Markdown, TXT, CSV, JSON, or code files (or quick notes) with HNSW cosine search and inline `[1]` citation chips opening the exact matched chunk.
+- **Model picker and provider keys** — Gemini, GPT, Claude, Groq, OpenRouter, Ollama, and deterministic demo models with automatic `429` fallback and rolling context summarization.
+- **Shared resources** — Upload PDF, Markdown, TXT, CSV, JSON, or code files (or quick notes) with HNSW cosine search and inline `[1]` citation chips opening the exact matched chunk.
 - **MCP SDK v2 Connectors & HITL Gate:** Streamable HTTP + optional local stdio support, strict SSRF protection, personal vs. workspace credential isolation, and `Approve Once` / `Deny` inline cards.
 - **Multiplayer Studio Extras:**
-  1. **Side-by-Side Model Arena** (`@demo-gemini @demo-claude`) with live voting & **Promote Winner**.
+  1. **Side-by-Side Model Arena** (choose Demo Gemini and Demo Claude) with live voting & **Promote Winner**.
   2. **Private AI Whisper Mode** grounded in room context/RAG, hidden from peers until **Share to Room**.
   3. **Context Branching (Fork & Merge)** to explore alternatives and merge conclusions back cleanly.
   4. **Shared Live Artifacts / Split Canvas** with sandboxed HTML/SVG iframe preview (`sandbox="allow-scripts"`), Mermaid diagrams, and version line diffs.
-  5. **Custom Room Personas + `⌘K` Command Palette** (`@architect`, `@reviewer`, `@tutor`).
+  5. **Custom Room Personas + `⌘K` Command Palette** (select a persona from the sidebar).
   6. **Smart Thread Digest & Action Item Export** (Markdown copy + JSON download).
   7. **Live Turn Queue & Budget Telemetry Pulse** in the room header.
   8. **Message Reactions & Pinned Context.**
 
 ---
+
+## Projects and group chat
+
+- Each workspace is a project. Use **+** in the project rail to create one. Administrators can edit **Project instructions** for every channel. Model prompts combine those instructions with the selected persona, channel history and permitted sources.
+- Choose **People only** for regular chat. Text such as `@demo-gpt` does not trigger a model. Select up to three configured, permitted models in the composer. The menu checks provider configuration, not live provider availability. Demo answers are simulations.
+- Open a message menu to reply, react, fork or save a copy to the project. **Save to project** makes the selected text available across channels after confirmation. Whisper drafts remain private until explicitly shared.
+- Use **Shared resources** to upload files up to 4 MB or save notes. **This channel** is the default. **Entire project** allows all members to download and use the source in any channel. **Only me** restricts retrieval to the uploader's private searches and whispers in this channel. **Ask AI** focuses the next prompt on that file. Selected excerpts are sent to the chosen providers.
+- Originals have no timer or expiring download links. Downloads check membership on every request. Older uploads without recoverable bytes may need re-uploading. Deleting a source removes it from future retrieval, but existing messages, quotations and downloads remain.
+- Administrators can create private channels and generate an invitation while viewing that channel. An invite grants access to the project, including public channels and shared resources. To keep a file within a private channel, leave the scope set to **This channel**.
+
+### Upgrading an existing installation
+
+Apply [0002_projects.sql](apps/web/drizzle/0002_projects.sql) to the target PostgreSQL database before serving the new code. It preserves existing visibility values and adds project instructions, project scope and original file bytes. For local development run `pnpm db:migrate`. Each deployment needs its own configured database connection and the existing encryption and session secrets. Use a test database for Playwright because the suite creates projects, channels and messages.
 
 ## One-Command Local Self-Hosting (Docker Compose)
 
@@ -90,7 +103,9 @@ cp .env.example .env.local
 docker compose up -d
 
 # Install, migrate, seed, and launch
-pnpm install
+pnpm install --frozen-lockfile
+pnpm --filter @relaymesh/shared build
+pnpm --filter @relaymesh/mcp-test-server build
 pnpm db:migrate
 pnpm db:seed
 pnpm dev
@@ -112,7 +127,7 @@ Open `http://localhost:3000` and sign in with:
 
 ## Free-Tier BYOK Setup
 
-Inside any workspace, click **BYOK Key Vault** (left rail):
+Inside any workspace, click **Provider keys** (left rail):
 1. **Google Gemini (AI Studio):** Create a free key at Google AI Studio and save under **Personal** or **Workspace** scope.
 2. **Groq / OpenRouter:** Add free-tier OpenAI-compatible keys to enable fast fallback when a primary provider hits `429`.
 3. **Ollama:** Point `OLLAMA_BASE_URL` at your self-hosted instance for fully offline inference.

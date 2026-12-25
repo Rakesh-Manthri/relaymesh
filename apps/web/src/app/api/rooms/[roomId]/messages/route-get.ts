@@ -1,4 +1,6 @@
 import { and, asc, desc, eq, gte, isNull, or, sql } from "drizzle-orm";
+import { listResources } from "@/lib/rag";
+import { availableModelAliases } from "@/lib/vault";
 import { getDb } from "@/db";
 import {
   arenaSessions,
@@ -7,7 +9,6 @@ import {
   messageReactions,
   messages,
   personas,
-  resources,
   streamLocks,
   threadDigests,
   toolApprovals,
@@ -143,27 +144,7 @@ export async function GET(
           .from(artifacts)
           .where(and(eq(artifacts.workspaceId, room.workspaceId), eq(artifacts.roomId, room.id)))
           .orderBy(desc(artifacts.createdAt)),
-        db
-          .select({
-            id: resources.id,
-            title: resources.title,
-            filename: resources.filename,
-            mimeType: resources.mimeType,
-            sizeBytes: resources.sizeBytes,
-            visibility: resources.visibility,
-            chunkCount: resources.chunkCount,
-            status: resources.status,
-            createdAt: resources.createdAt,
-          })
-          .from(resources)
-          .where(
-            and(
-              eq(resources.workspaceId, room.workspaceId),
-              eq(resources.roomId, room.id),
-              or(eq(resources.visibility, "room"), eq(resources.uploadedBy, user.id)),
-            ),
-          )
-          .orderBy(desc(resources.createdAt)),
+        listResources(room.workspaceId, room.id, user.id),
         db
           .select()
           .from(personas)
@@ -217,6 +198,7 @@ export async function GET(
     return jsonOk({
       room,
       workspace: ws,
+      availableModels: role === "guest" ? [] : await availableModelAliases(room.workspaceId, user.id, ws!.allowedModels),
       role,
       messages: hydratedMessages,
       arenas,

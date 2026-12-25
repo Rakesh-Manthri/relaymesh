@@ -1,4 +1,4 @@
-import { eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { roomMembers, rooms, workspaceMembers, workspaces } from "@/db/schema";
 import { getSessionUser } from "@/lib/auth";
@@ -18,6 +18,7 @@ export async function GET(req: Request) {
         name: workspaces.name,
         slug: workspaces.slug,
         description: workspaces.description,
+        instructions: workspaces.instructions,
         defaultModel: workspaces.defaultModel,
         summaryModel: workspaces.summaryModel,
         allowedModels: workspaces.allowedModels,
@@ -28,7 +29,7 @@ export async function GET(req: Request) {
       })
       .from(workspaceMembers)
       .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
-      .where(eq(workspaceMembers.userId, user.id));
+      .where(eq(workspaceMembers.userId, user.id)).orderBy(asc(workspaceMembers.joinedAt));
 
     const wsIds = wsRows.map((w) => w.id);
     if (wsIds.length === 0) {
@@ -38,7 +39,7 @@ export async function GET(req: Request) {
     const allRooms = await db
       .select()
       .from(rooms)
-      .where(inArray(rooms.workspaceId, wsIds));
+      .where(inArray(rooms.workspaceId, wsIds)).orderBy(asc(rooms.createdAt));
 
     const myRoomMemberships = await db
       .select()
