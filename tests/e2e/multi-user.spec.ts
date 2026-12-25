@@ -59,13 +59,11 @@ test("Multi-user journey: Admin & Member live sync, Arena, Whisper isolation, RA
   await memberPage.waitForTimeout(1000);
   await expect(memberPage.getByText(secretDraft)).toHaveCount(0);
 
-  // Turn Whisper back off & share the exact draft card to room
+  // Turn Whisper back off & share the exact draft card to room via 3-dot menu
   await adminPage.getByRole("button", { name: /Whisper ON/i }).click();
-  await adminPage
-    .locator("article")
-    .filter({ hasText: secretDraft })
-    .getByRole("button", { name: /Share to Room/i })
-    .click();
+  const whisperArticle = adminPage.locator("article").filter({ hasText: secretDraft });
+  await whisperArticle.getByRole("button", { name: /Message actions/i }).click();
+  await whisperArticle.getByRole("button", { name: /Share to Room/i }).click();
   await expect(memberPage.getByText(secretDraft)).toBeVisible({ timeout: 10_000 });
 
   // 6. Switch to #release-ops & trigger MCP HITL mutating tool -> Member denied -> Admin approves

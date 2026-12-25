@@ -496,7 +496,21 @@ export async function POST(
 
             let assembled = toolContextNote ? `${toolContextNote}\n\n` : "";
             let seq = 0;
-            let lastFlush = Date.now();
+            let lastDbFlush = Date.now();
+            let lastBroadcastFlush = 0;
+            let lastCancelCheck = 0;
+            let cachedCancelled = false;
+
+            const shouldCancelThrottled = body.isWhisper
+              ? undefined
+              : async () => {
+                  if (cachedCancelled) return true;
+                  const now = Date.now();
+                  if (now - lastCancelCheck < 1500) return false;
+                  lastCancelCheck = now;
+                  cachedCancelled = await isCancelRequested(room.id, assistantMsg!.id);
+                  return cachedCancelled;
+                };
 
             try {
               const gen = await generateStreamingResponse({
@@ -510,10 +524,8 @@ export async function POST(
                 citations,
                 personaSlug: activePersona?.slug ?? null,
                 simulateRateLimitOnPrimary: body.simulateRateLimitOnPrimary,
-                shouldCancel: body.isWhisper
-                  ? undefined
-                  : () => isCancelRequested(room.id, assistantMsg!.id),
-                onChunk: async (delta) => {
+                shouldCancel: shouldCancelThrottled,
+                onChunk: (delta) => {
                   assembled += delta;
                   seq += 1;
                   send("chunk", {
@@ -522,23 +534,28 @@ export async function POST(
                     delta,
                     content: assembled,
                   });
-                  await broadcastEvent(
-                    room.workspaceId,
-                    room.id,
-                    {
-                      type: "message:chunk",
-                      roomId: room.id,
-                      workspaceId: room.workspaceId,
-                      payload: { messageId: assistantMsg!.id, seq, delta, content: assembled },
-                    },
-                    { whisperOwnerId: body.isWhisper ? user.id : null },
-                  );
-                  if (Date.now() - lastFlush > 220) {
-                    lastFlush = Date.now();
-                    await db
+                  const now = Date.now();
+                  if (now - lastBroadcastFlush >= 180) {
+                    lastBroadcastFlush = now;
+                    void broadcastEvent(
+                      room.workspaceId,
+                      room.id,
+                      {
+                        type: "message:chunk",
+                        roomId: room.id,
+                        workspaceId: room.workspaceId,
+                        payload: { messageId: assistantMsg!.id, seq, delta, content: assembled },
+                      },
+                      { whisperOwnerId: body.isWhisper ? user.id : null },
+                    ).catch(() => {});
+                  }
+                  if (now - lastDbFlush >= 800) {
+                    lastDbFlush = now;
+                    void db
                       .update(messages)
                       .set({ content: assembled, updatedAt: new Date() })
-                      .where(eq(messages.id, assistantMsg!.id));
+                      .where(eq(messages.id, assistantMsg!.id))
+                      .catch(() => {});
                   }
                 },
               });
@@ -619,6 +636,63 @@ export async function POST(
                   });
                 }
               }
+            } catch (genErr) {
+              const rawMsg =
+                genErr instanceof Error ? genErr.message : "Provider streaming failed";
+              const safeMsg = rawMsg
+                .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
+                .replace(/AQ\.[0-9A-Za-z._-]{10,}/g, "[REDACTED_KEY]")
+                .replace(/sk-[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
+                .replace(/gsk_[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]");
+              const errorContent = assembled
+                ? `${assembled}\n\n**Error:** ${safeMsg}`
+                : `⚠️ **${modelDef.shortLabel} could not respond:** ${safeMsg}`;
+
+              console.error("[Model Stream Error]", modelDef.alias, safeMsg);
+
+              await db
+                .update(messages)
+                .set({
+                  content: errorContent,
+                  status: "error",
+                  metadata: { error: safeMsg },
+                  updatedAt: new Date(),
+                })
+                .where(eq(messages.id, assistantMsg!.id))
+                .catch(() => {});
+
+              await broadcastEvent(
+                room.workspaceId,
+                room.id,
+                {
+                  type: "message:complete",
+                  roomId: room.id,
+                  workspaceId: room.workspaceId,
+                  payload: {
+                    messageId: assistantMsg!.id,
+                    status: "error",
+                    content: errorContent,
+                    tokenCount: 0,
+                    citations,
+                    modelId: modelDef.alias,
+                    fallbackFrom: null,
+                  },
+                },
+                { whisperOwnerId: body.isWhisper ? user.id : null },
+              ).catch(() => {});
+
+              send("error", {
+                messageId: assistantMsg!.id,
+                message: safeMsg,
+              });
+              send("assistant_complete", {
+                messageId: assistantMsg!.id,
+                status: "error",
+                modelId: modelDef.alias,
+                fallbackFrom: null,
+                tokenCount: 0,
+                citations,
+              });
             } finally {
               if (!body.isWhisper) {
                 await releaseRoomStreamLock(room.workspaceId, room.id, assistantMsg!.id);

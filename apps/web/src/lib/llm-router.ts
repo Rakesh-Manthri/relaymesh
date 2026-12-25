@@ -282,10 +282,12 @@ async function streamOpenAiCompatible(
   });
 
   if (res.status === 429 || res.status === 503) {
-    throw new RateLimitError(provider, res.status, `${provider} returned HTTP ${res.status}`);
+    const detail = await extractProviderError(provider, res);
+    throw new RateLimitError(provider, res.status, detail);
   }
   if (!res.ok || !res.body) {
-    throw new Error(`${provider} returned HTTP ${res.status}`);
+    const detail = await extractProviderError(provider, res);
+    throw new Error(detail);
   }
 
   const reader = res.body.getReader();
@@ -327,6 +329,53 @@ async function streamOpenAiCompatible(
   return { content, cancelled };
 }
 
+function redactSecret(text: string, secret: string): string {
+  let out = text;
+  if (secret && secret.length >= 6) {
+    out = out.split(secret).join("[REDACTED]");
+  }
+  return out
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
+    .replace(/AQ\.[0-9A-Za-z._-]{10,}/g, "[REDACTED_KEY]")
+    .replace(/sk-[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
+    .replace(/gsk_[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
+    .slice(0, 320);
+}
+
+async function extractProviderError(
+  provider: string,
+  res: Response,
+  secret = "",
+): Promise<string> {
+  const base = `${provider} returned HTTP ${res.status}`;
+  try {
+    const raw = await res.text();
+    if (!raw) return base;
+    let detail = raw;
+    try {
+      const parsed = JSON.parse(raw) as {
+        error?: { message?: string; status?: string } | string;
+        message?: string;
+      };
+      if (typeof parsed.error === "string") {
+        detail = parsed.error;
+      } else if (parsed.error?.message) {
+        detail = parsed.error.status
+          ? `${parsed.error.status}: ${parsed.error.message}`
+          : parsed.error.message;
+      } else if (parsed.message) {
+        detail = parsed.message;
+      }
+    } catch {
+      // Keep plain text body
+    }
+    const clean = redactSecret(detail.replace(/\s+/g, " ").trim(), secret);
+    return clean ? `${base} — ${clean}` : base;
+  } catch {
+    return base;
+  }
+}
+
 async function streamGemini(
   apiKey: string,
   model: string,
@@ -335,25 +384,50 @@ async function streamGemini(
   onChunk: (delta: string) => Promise<void> | void,
   shouldCancel?: () => Promise<boolean>,
 ): Promise<{ content: string; cancelled: boolean }> {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: messages.map((m) => ({
-        role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }],
-      })),
-    }),
-    signal: AbortSignal.timeout(45_000),
+  const candidateModels = Array.from(
+    new Set([model, "gemini-2.0-flash", "gemini-flash-latest"]),
+  );
+  const bodyPayload = JSON.stringify({
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: messages.map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: [{ text: m.content }],
+    })),
   });
 
-  if (res.status === 429 || res.status === 503) {
-    throw new RateLimitError("gemini", res.status);
+  let res: Response | null = null;
+  let lastError = "";
+  for (let i = 0; i < candidateModels.length; i += 1) {
+    const candidate = candidateModels[i]!;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:streamGenerateContent?alt=sse`;
+    const attempt = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: bodyPayload,
+      signal: AbortSignal.timeout(45_000),
+    });
+
+    if (attempt.ok && attempt.body) {
+      res = attempt;
+      break;
+    }
+
+    if (attempt.status === 429 || attempt.status === 503) {
+      const detail = await extractProviderError("gemini", attempt, apiKey);
+      throw new RateLimitError("gemini", attempt.status, detail);
+    }
+
+    lastError = await extractProviderError("gemini", attempt, apiKey);
+    if (attempt.status !== 404 || i === candidateModels.length - 1) {
+      throw new Error(lastError);
+    }
   }
-  if (!res.ok || !res.body) {
-    throw new Error(`gemini returned HTTP ${res.status}`);
+
+  if (!res || !res.body) {
+    throw new Error(lastError || "gemini did not return a stream");
   }
 
   const reader = res.body.getReader();
@@ -379,13 +453,22 @@ async function streamGemini(
       try {
         const parsed = JSON.parse(line.slice(5).trim()) as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          error?: { message?: string };
         };
+        if (parsed.error?.message) {
+          throw new Error(
+            `gemini stream error — ${redactSecret(parsed.error.message, apiKey)}`,
+          );
+        }
         const delta = parsed.candidates?.[0]?.content?.parts?.[0]?.text;
         if (delta) {
           content += delta;
           await onChunk(delta);
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith("gemini stream error")) {
+          throw err;
+        }
         // Ignore partial chunk
       }
     }
@@ -419,10 +502,12 @@ async function streamAnthropic(
   });
 
   if (res.status === 429 || res.status === 529) {
-    throw new RateLimitError("anthropic", res.status);
+    const detail = await extractProviderError("anthropic", res, apiKey);
+    throw new RateLimitError("anthropic", res.status, detail);
   }
   if (!res.ok || !res.body) {
-    throw new Error(`anthropic returned HTTP ${res.status}`);
+    const detail = await extractProviderError("anthropic", res, apiKey);
+    throw new Error(detail);
   }
 
   const reader = res.body.getReader();

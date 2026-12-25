@@ -15,6 +15,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  MoreHorizontal,
   Pin,
   PlugZap,
   Plus,
@@ -100,9 +101,68 @@ export function WorkspaceApp() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [newRoomName, setNewRoomName] = useState("");
+  const [openMenuMessageId, setOpenMenuMessageId] = useState<string | null>(null);
 
   const timelineEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingChunksRef = useRef<Map<string, string>>(new Map());
+  const chunkRafRef = useRef<number | null>(null);
+  const artifactsRef = useRef<ArtifactDTO[]>(artifacts);
+
+  useEffect(() => {
+    artifactsRef.current = artifacts;
+  }, [artifacts]);
+
+  const queueChunkUpdate = useCallback((messageId: string, content: string) => {
+    pendingChunksRef.current.set(messageId, content);
+    if (chunkRafRef.current !== null) return;
+    chunkRafRef.current = requestAnimationFrame(() => {
+      chunkRafRef.current = null;
+      const batch = new Map(pendingChunksRef.current);
+      pendingChunksRef.current.clear();
+      if (batch.size === 0) return;
+      setMessages((prev) =>
+        prev.map((m) => {
+          const next = batch.get(m.id);
+          return next !== undefined ? { ...m, content: next, status: "streaming" } : m;
+        }),
+      );
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!openMenuMessageId) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-msg-menu]")) return;
+      setOpenMenuMessageId(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuMessageId(null);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuMessageId]);
+
+  const handleSelectCitation = useCallback((c: CitationItem) => {
+    setActiveCitation(c);
+    setDrawerOpen(true);
+    setDrawerTab("kb");
+  }, []);
+
+  const handleOpenArtifact = useCallback(
+    (_k: "code" | "html" | "svg" | "mermaid" | "markdown", _l: string, code: string) => {
+      const hit = artifactsRef.current.find((a) => a.content.includes(code.slice(0, 24)));
+      if (hit) setSelectedArtifactId(hit.id);
+      setDrawerOpen(true);
+      setDrawerTab("artifacts");
+    },
+    [],
+  );
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -225,13 +285,7 @@ export function WorkspaceApp() {
         const parsed = JSON.parse(ev.data) as {
           payload: { messageId: string; content: string };
         };
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === parsed.payload.messageId
-              ? { ...m, content: parsed.payload.content, status: "streaming" }
-              : m,
-          ),
-        );
+        queueChunkUpdate(parsed.payload.messageId, parsed.payload.content);
       } catch {
         // Ignore
       }
@@ -249,6 +303,7 @@ export function WorkspaceApp() {
             modelId: string | null;
           };
         };
+        pendingChunksRef.current.delete(parsed.payload.messageId);
         setMessages((prev) =>
           prev.map((m) =>
             m.id === parsed.payload.messageId
@@ -321,10 +376,10 @@ export function WorkspaceApp() {
     return () => {
       es.close();
     };
-  }, [activeRoomId, user, loadRoom]);
+  }, [activeRoomId, user, loadRoom, queueChunkUpdate]);
 
   useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    timelineEndRef.current?.scrollIntoView({ behavior: "auto" });
   }, [messages.length]);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
@@ -442,13 +497,31 @@ export function WorkspaceApp() {
             if (evType === "chunk") {
               try {
                 const d = JSON.parse(dataLine.slice(5).trim()) as { messageId: string; content: string };
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === d.messageId ? { ...m, content: d.content, status: "streaming" } : m,
-                  ),
-                );
+                queueChunkUpdate(d.messageId, d.content);
               } catch {
                 // ignore
+              }
+            } else if (evType === "error") {
+              try {
+                const d = JSON.parse(dataLine.slice(5).trim()) as { messageId?: string; message?: string };
+                const errText = d.message ?? "Streaming failed";
+                notify(errText);
+                if (d.messageId) {
+                  pendingChunksRef.current.delete(d.messageId);
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === d.messageId
+                        ? {
+                            ...m,
+                            status: "error",
+                            content: m.content || `⚠️ ${errText}`,
+                          }
+                        : m,
+                    ),
+                  );
+                }
+              } catch {
+                notify("Streaming failed");
               }
             }
           }
@@ -796,8 +869,8 @@ export function WorkspaceApp() {
       <main className="flex-1 flex flex-col min-w-0 relative">
         {/* Room Header */}
         <header
-          className="border-b px-4 py-2.5 flex items-center justify-between gap-3 backdrop-blur-md shrink-0"
-          style={{ background: "var(--bg-glass)" }}
+          className="border-b px-4 py-2.5 flex items-center justify-between gap-3 shrink-0"
+          style={{ background: "var(--bg-surface)" }}
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -1035,26 +1108,102 @@ export function WorkspaceApp() {
                       </span>
                     )}
                   </div>
-                  <span className="text-[10px] font-mono shrink-0" style={{ color: "var(--text-muted)" }}>
-                    {new Date(msg.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-[10px] font-mono" style={{ color: "var(--text-muted)" }}>
+                      {new Date(msg.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                    <div className="relative" data-msg-menu>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenMenuMessageId((cur) => (cur === msg.id ? null : msg.id))
+                        }
+                        aria-label="Message actions"
+                        aria-expanded={openMenuMessageId === msg.id}
+                        className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
+                      {openMenuMessageId === msg.id && (
+                        <div
+                          className="absolute right-0 top-7 z-30 w-48 rounded-xl border p-1.5 shadow-lg space-y-1"
+                          style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div className="flex items-center justify-between gap-0.5 px-1 py-1 border-b" style={{ borderColor: "var(--border-subtle)" }}>
+                            {REACTION_EMOJIS.map((emoji) => {
+                              const existing = msg.reactions.find((r) => r.emoji === emoji);
+                              const reacted = existing?.userIds.includes(user.id);
+                              return (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  onClick={() => {
+                                    void handleReaction(msg.id, emoji);
+                                    setOpenMenuMessageId(null);
+                                  }}
+                                  className="text-sm h-7 w-7 flex items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+                                  style={{
+                                    background: reacted ? "var(--accent-soft)" : undefined,
+                                  }}
+                                  aria-label={`React ${emoji}`}
+                                >
+                                  {emoji}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {msg.isWhisper && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void handleShareWhisper(msg.id);
+                                setOpenMenuMessageId(null);
+                              }}
+                              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                              style={{ color: "var(--accent)" }}
+                            >
+                              <Share2 className="h-3.5 w-3.5" />
+                              Share to Room
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setForkParent(msg);
+                              setOpenMenuMessageId(null);
+                              inputRef.current?.focus();
+                            }}
+                            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                          >
+                            <GitBranch className="h-3.5 w-3.5" />
+                            Fork
+                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void handlePin(msg.id);
+                                setOpenMenuMessageId(null);
+                              }}
+                              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                            >
+                              <Pin className="h-3.5 w-3.5" />
+                              {msg.isPinned ? "Unpin" : "Pin"}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
                 <MarkdownView
                   content={msg.content || (msg.status === "streaming" ? "Thinking…" : "")}
                   citations={msg.citations}
                   streaming={msg.status === "streaming"}
-                  onSelectCitation={(c) => {
-                    setActiveCitation(c);
-                    setDrawerOpen(true);
-                    setDrawerTab("kb");
-                  }}
-                  onOpenArtifact={(_k, _l, code) => {
-                    const hit = artifacts.find((a) => a.content.includes(code.slice(0, 24)));
-                    if (hit) setSelectedArtifactId(hit.id);
-                    setDrawerOpen(true);
-                    setDrawerTab("artifacts");
-                  }}
+                  onSelectCitation={handleSelectCitation}
+                  onOpenArtifact={handleOpenArtifact}
                 />
 
                 {/* Inline HITL Approval Card for mutating MCP tools */}
@@ -1119,63 +1268,28 @@ export function WorkspaceApp() {
                   </div>
                 )}
 
-                {/* Message Action Row */}
-                <div className="mt-3 pt-2 border-t flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1">
-                    {REACTION_EMOJIS.map((emoji) => {
-                      const existing = msg.reactions.find((r) => r.emoji === emoji);
-                      const reacted = existing?.userIds.includes(user.id);
+                {/* Active reaction pills (shown only when reactions exist) */}
+                {msg.reactions.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1">
+                    {msg.reactions.map((r) => {
+                      const reacted = r.userIds.includes(user.id);
                       return (
                         <button
-                          key={emoji}
+                          key={r.emoji}
                           type="button"
-                          onClick={() => void handleReaction(msg.id, emoji)}
-                          className="text-[11px] px-1.5 py-0.5 rounded-full border transition cursor-pointer"
+                          onClick={() => void handleReaction(msg.id, r.emoji)}
+                          className="text-[11px] px-2 py-0.5 rounded-full border transition cursor-pointer"
                           style={{
                             background: reacted ? "var(--accent-soft)" : "transparent",
                             borderColor: reacted ? "var(--accent-border)" : "var(--border-subtle)",
                           }}
                         >
-                          {emoji} {existing ? existing.count : ""}
+                          {r.emoji} {r.count}
                         </button>
                       );
                     })}
                   </div>
-                  <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    {msg.isWhisper && (
-                      <button
-                        type="button"
-                        onClick={() => void handleShareWhisper(msg.id)}
-                        className="inline-flex items-center gap-1 font-medium px-2 py-0.5 rounded border cursor-pointer"
-                        style={{ color: "var(--accent)", borderColor: "var(--accent-border)" }}
-                      >
-                        <Share2 className="h-3 w-3" />
-                        Share to Room
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForkParent(msg);
-                        inputRef.current?.focus();
-                      }}
-                      className="inline-flex items-center gap-1 hover:underline cursor-pointer"
-                    >
-                      <GitBranch className="h-3 w-3" />
-                      Fork
-                    </button>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => void handlePin(msg.id)}
-                        className="inline-flex items-center gap-1 hover:underline cursor-pointer"
-                      >
-                        <Pin className="h-3 w-3" />
-                        {msg.isPinned ? "Unpin" : "Pin"}
-                      </button>
-                    )}
-                  </div>
-                </div>
+                )}
               </article>
             );
           })}

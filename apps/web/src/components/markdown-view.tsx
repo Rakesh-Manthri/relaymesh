@@ -1,12 +1,13 @@
 "use client";
 
+import { memo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeSanitize from "rehype-sanitize";
 import type { CitationItem } from "@relaymesh/shared";
 import { PanelRightOpen } from "lucide-react";
 
-export function MarkdownView({
+export const MarkdownView = memo(function MarkdownView({
   content,
   citations = [],
   onSelectCitation,
@@ -107,4 +108,4 @@ export function MarkdownView({
       )}
     </div>
   );
-}
+});
