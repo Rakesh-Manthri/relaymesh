@@ -15,7 +15,7 @@ export async function POST(
     const { room } = await requireRoomAccess(user.id, roomId, "room:view");
     const db = getDb();
 
-    const digest = await generateRoomDigest(room.id, room.name);
+    const digest = await generateRoomDigest(room.workspaceId, room.id, room.name);
     const [saved] = await db
       .insert(threadDigests)
       .values({

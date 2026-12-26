@@ -21,11 +21,15 @@ export class RateLimitError extends Error {
   }
 }
 
+type ImageInput = { mimeType: string; data: string };
+
 export interface StreamGenerationInput {
+  image?: ImageInput;
   workspaceId: string;
   roomId: string;
   userId: string;
   requestedModelAlias: string;
+  availableModels?: string[];
   systemPrompt: string;
   messages: Array<{ role: "user" | "assistant"; content: string }>;
   userPrompt: string;
@@ -144,9 +148,9 @@ export function buildDemoResponse(
       ? `\n\nGrounded in **${citations[0]!.resourceTitle}** (\`${citations[0]!.filename}\`)${citeTag}${citations[1] ? ` and **${citations[1]!.resourceTitle}** [2]` : ""}.`
       : "";
 
-  const personaPrefix = personaSlug ? `**[Persona: @${personaSlug}]** ` : "";
+  const personaPrefix = personaSlug ? `**[Persona: ${personaSlug}]** ` : "";
   const fallbackBanner = fallbackFrom
-    ? `> _Auto-fallback active: \`@${fallbackFrom}\` hit a 429 rate limit, seamlessly routed to \`@${model.alias}\`._\n\n`
+    ? `> _Auto-fallback active: \`${fallbackFrom}\` hit a 429 rate limit, seamlessly routed to \`${model.alias}\`._\n\n`
     : "";
 
   if (lower.includes("mermaid") || lower.includes("diagram") || lower.includes("architecture")) {
@@ -228,7 +232,7 @@ I reviewed the room context and your prompt (_"${userPrompt.slice(0, 120)}"_). $
   }
 
 **Suggested next steps:**
-- Compare another perspective with \`@demo-gemini @demo-claude\` (Side-by-Side Arena).
+- Choose two models to compare perspectives (Side-by-Side Arena).
 - Toggle **Whisper** for a private draft before sharing to the room.
 - Use \`create deployment ticket\` to verify the inline MCP HITL approval gate.${citeNote}`;
 }
@@ -255,6 +259,19 @@ async function streamDemo(
   return { content: assembled, cancelled };
 }
 
+// Only the current user turn carries an explicitly selected image.
+export function withImage(messages: StreamGenerationInput["messages"], image: ImageInput | undefined, provider: ProviderId) {
+  if (!image) return messages;
+  const index = messages.map((m) => m.role).lastIndexOf("user");
+  if (index < 0) throw new Error("An image needs a user message.");
+  const { data, mimeType } = image;
+  const attachment = provider === "anthropic"
+    ? { type: "image", source: { type: "base64", media_type: mimeType, data } }
+    : { type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } };
+  return messages.map((m, i) => i === index
+    ? { role: m.role, content: [attachment, { type: "text", text: m.content }] } : m);
+}
+
 async function streamOpenAiCompatible(
   url: string,
   apiKey: string,
@@ -265,6 +282,7 @@ async function streamOpenAiCompatible(
   provider: ProviderId,
   onChunk: (delta: string) => Promise<void> | void,
   shouldCancel?: () => Promise<boolean>,
+  image?: ImageInput,
 ): Promise<{ content: string; cancelled: boolean }> {
   const res = await fetch(url, {
     method: "POST",
@@ -276,7 +294,7 @@ async function streamOpenAiCompatible(
     body: JSON.stringify({
       model,
       stream: true,
-      messages: [{ role: "system", content: systemPrompt }, ...messages],
+      messages: [{ role: "system", content: systemPrompt }, ...withImage(messages, image, provider)],
     }),
     signal: AbortSignal.timeout(45_000),
   });
@@ -391,6 +409,7 @@ async function streamGemini(
   messages: Array<{ role: "user" | "assistant"; content: string }>,
   onChunk: (delta: string) => Promise<void> | void,
   shouldCancel?: () => Promise<boolean>,
+  image?: ImageInput,
 ): Promise<{ content: string; cancelled: boolean }> {
   const allowed = new Set<string>(GEMINI_3_FALLBACK_MODELS);
   const candidateModels = allowed.has(model)
@@ -398,7 +417,7 @@ async function streamGemini(
     : [...GEMINI_3_FALLBACK_MODELS];
 
   // Gemini 3.x rejects empty turns and trailing "model" role turns.
-  const contents = messages
+  const contents: { role: string; parts: ({ text: string } | { inlineData: ImageInput })[] }[] = messages
     .filter((m) => m.content.trim().length > 0)
     .map((m) => ({
       role: m.role === "assistant" ? "model" : "user",
@@ -410,6 +429,7 @@ async function streamGemini(
   if (contents.length === 0) {
     contents.push({ role: "user", parts: [{ text: "Hello" }] });
   }
+  if (image) contents.at(-1)!.parts.unshift({ inlineData: image });
 
   const bodyPayload = JSON.stringify({
     systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -512,6 +532,7 @@ async function streamAnthropic(
   messages: Array<{ role: "user" | "assistant"; content: string }>,
   onChunk: (delta: string) => Promise<void> | void,
   shouldCancel?: () => Promise<boolean>,
+  image?: ImageInput,
 ): Promise<{ content: string; cancelled: boolean }> {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -525,7 +546,7 @@ async function streamAnthropic(
       max_tokens: 1500,
       stream: true,
       system: systemPrompt,
-      messages,
+      messages: withImage(messages, image, "anthropic"),
     }),
     signal: AbortSignal.timeout(45_000),
   });
@@ -611,7 +632,7 @@ export async function generateStreamingResponse(
 ): Promise<StreamGenerationResult> {
   const primary = resolveModel(input.requestedModelAlias);
   const chain = [primary.alias, ...primary.fallbackAliases];
-  const uniqueChain = Array.from(new Set(chain));
+  const uniqueChain = [...new Set(chain)].filter((alias) => (primary.isDemo || !resolveModel(alias).isDemo) && (!input.availableModels || input.availableModels.includes(alias)));
 
   const inputTokens =
     estimateTokens(input.systemPrompt) +
@@ -646,23 +667,7 @@ export async function generateStreamingResponse(
       input.userId,
       model.provider,
     );
-    if (!resolvedKey) {
-      // Transparently fall back to deterministic demo if no key exists for this alias
-      if (idx < uniqueChain.length - 1) {
-        throw new Error(`NO_KEY:${model.provider}`);
-      }
-      selectedModel = model;
-      fallbackFrom = idx > 0 ? primary.alias : null;
-      finalKeySource = "demo";
-      const demoText = buildDemoResponse(
-        model,
-        input.userPrompt,
-        input.citations,
-        input.personaSlug,
-        fallbackFrom,
-      );
-      return streamDemo(demoText, input.onChunk, input.shouldCancel);
-    }
+    if (!resolvedKey) throw new Error(`NO_KEY:${model.provider}`);
 
     selectedModel = model;
     fallbackFrom = idx > 0 ? primary.alias : null;
@@ -676,6 +681,7 @@ export async function generateStreamingResponse(
         input.messages,
         input.onChunk,
         input.shouldCancel,
+        input.image,
       );
     }
     if (model.provider === "anthropic") {
@@ -686,6 +692,7 @@ export async function generateStreamingResponse(
         input.messages,
         input.onChunk,
         input.shouldCancel,
+        input.image,
       );
     }
 
@@ -714,6 +721,7 @@ export async function generateStreamingResponse(
       model.provider,
       input.onChunk,
       input.shouldCancel,
+      input.image,
     );
   });
 

@@ -1,10 +1,10 @@
+import { projectFields } from "@/db/project";
 import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import {
   buildSpeakerAttributedPrompt,
   canAccessConnector,
   extractArtifactsFromMarkdown,
   hasPermission,
-  parseMentions,
   resolveModel,
   SendMessageSchema,
   type CitationItem,
@@ -26,7 +26,8 @@ import { logAuditEvent } from "@/lib/audit";
 import { handleApiError, HttpError, parseJsonBody } from "@/lib/http";
 import { checkDailyQuota, generateStreamingResponse } from "@/lib/llm-router";
 import { classifyToolRisk, executeConnectorTool, type McpConnectorRecord } from "@/lib/mcp-client";
-import { retrieveRoomCitations } from "@/lib/rag";
+import { availableModelAliases } from "@/lib/vault";
+import { readResource, retrieveRoomCitations } from "@/lib/rag";
 import { broadcastEvent } from "@/lib/realtime";
 import {
   isCancelRequested,
@@ -54,7 +55,7 @@ export async function POST(
 
     const db = getDb();
     const [ws] = await db
-      .select()
+      .select(projectFields)
       .from(workspaces)
       .where(eq(workspaces.id, room.workspaceId))
       .limit(1);
@@ -74,36 +75,56 @@ export async function POST(
         ),
       );
 
-    const parsedMentions = parseMentions(
-      body.content,
-      roomPersonas.map((p) => p.slug),
-    );
-
-    const activePersonaSlug = body.personaSlug ?? parsedMentions.personaSlugs[0] ?? null;
-    const activePersona = activePersonaSlug
-      ? roomPersonas.find((p) => p.slug.toLowerCase() === activePersonaSlug.toLowerCase()) ?? null
-      : null;
-
-    // Resolve requested models (Arena if 2+ models tagged/selected!)
-    let targetAliases: string[] = [];
-    if (body.selectedModels && body.selectedModels.length > 0) {
-      targetAliases = body.selectedModels;
-    } else if (parsedMentions.modelAliases.length > 0) {
-      targetAliases = parsedMentions.modelAliases;
-    } else if (activePersona) {
-      targetAliases = [activePersona.defaultModel];
+    const activePersona = roomPersonas.find((p) => p.slug === body.personaSlug);
+    if (body.personaSlug && !activePersona) {
+      throw new HttpError(400, "Choose a persona from this channel.", "INVALID_PERSONA");
     }
-
-    // Filter against workspace allowlist
-    const allowedSet = new Set(ws.allowedModels.map((m) => m.toLowerCase()));
-    targetAliases = targetAliases.filter((alias) => {
-      const m = resolveModel(alias);
-      return allowedSet.size === 0 || allowedSet.has(m.alias.toLowerCase()) || m.isDemo;
-    });
-
+    const targetAliases = [...new Set(body.selectedModels ?? [])];
+    const available = targetAliases.length
+      ? await availableModelAliases(room.workspaceId, user.id, ws.allowedModels) : [];
+    if (targetAliases.some((alias) => !available.includes(alias))) {
+      throw new HttpError(400, "Model unavailable. Check your project permissions or provider key.", "MODEL_UNAVAILABLE");
+    }
+    if (body.isWhisper && body.requestedToolCall) {
+      throw new HttpError(400, "Tool calls require a public message.", "PRIVATE_TOOL");
+    }
+    const reference = body.replyToId;
+    let quoted = "";
+    if (reference) {
+      const [source] = await db.select({ content: messages.content }).from(messages).where(and(
+        eq(messages.id, reference), eq(messages.workspaceId, room.workspaceId), eq(messages.roomId, room.id),
+        or(eq(messages.isWhisper, false), body.isWhisper ? eq(messages.whisperOwnerId, user.id) : undefined),
+      ));
+      if (!source) throw new HttpError(404, "Message unavailable.", "NOT_FOUND");
+      quoted = source.content.slice(0, 1500);
+    }
     const isAiInvoked = targetAliases.length > 0 || Boolean(body.requestedToolCall);
     if (isAiInvoked && !hasPermission(role, "ai:invoke")) {
       throw new HttpError(403, "Your role cannot invoke AI models in this room.", "FORBIDDEN");
+    }
+
+    let citations: CitationItem[] = [];
+    if (isAiInvoked) {
+      const quota = await checkDailyQuota(room.workspaceId, room.id, user.id, room.dailyTokenLimit);
+      if (!quota.allowed) {
+        throw new HttpError(429, quota.reason ?? "Daily quota exceeded", "QUOTA_EXCEEDED");
+      }
+      if (body.useRag && activePersona?.ragEnabled !== false) {
+        citations = await retrieveRoomCitations({
+          workspaceId: room.workspaceId, roomId: room.id, userId: user.id,
+          query: body.content, includePrivate: body.isWhisper, resourceId: body.resourceId,
+        });
+      }
+    }
+    let image: { mimeType: string; data: string } | undefined;
+    if (body.resourceId && !citations.length && targetAliases.length && body.useRag && activePersona?.ragEnabled !== false) {
+      const file = await readResource(room.workspaceId, room.id, body.resourceId, body.isWhisper ? user.id : undefined);
+      if (file.image && targetAliases.every((alias) => !resolveModel(alias).isDemo)) {
+        image = { mimeType: file.image, data: file.bytes.toString("base64") };
+      }
+    }
+    if (body.resourceId && !citations.length && !image) {
+      throw new HttpError(400, "Source unavailable. Check access and choose a model with sources enabled.", "MISSING_SOURCE");
     }
 
     // Persist human prompt message immediately
@@ -112,8 +133,8 @@ export async function POST(
       .values({
         workspaceId: room.workspaceId,
         roomId: room.id,
-        parentMessageId: body.parentMessageId ?? null,
         authorUserId: user.id,
+        metadata: { replyToId: body.replyToId, resourceId: body.resourceId },
         role: "user",
         personaSlug: activePersona?.slug ?? null,
         content: body.content.trim(),
@@ -152,17 +173,6 @@ export async function POST(
       });
     }
 
-    // Quota verification
-    const quota = await checkDailyQuota(
-      room.workspaceId,
-      room.id,
-      user.id,
-      room.dailyTokenLimit,
-    );
-    if (!quota.allowed) {
-      throw new HttpError(429, quota.reason ?? "Daily quota exceeded", "QUOTA_EXCEEDED");
-    }
-
     // Stream response via unbuffered SSE on Node.js runtime (Fluid Compute compatible)
     const stream = new ReadableStream({
       async start(controller) {
@@ -190,15 +200,16 @@ export async function POST(
             );
 
           const allowedConnectors = accessibleConnectors.filter((c) =>
-            canAccessConnector(user.id, role as Role, c.ownerUserId),
+            canAccessConnector(user.id, role as Role, c.ownerUserId) &&
+            (!c.isBuiltinDemo || targetAliases.some((alias) => resolveModel(alias).isDemo) || body.requestedToolCall?.connectorId === c.id),
           );
 
           // 2. Check explicit OR natural-language MCP tool invocation
           const lower = body.content.toLowerCase();
           let pendingToolRequest = body.requestedToolCall ?? null;
 
-          if (!pendingToolRequest && body.useMcpTools && allowedConnectors.length > 0) {
-            const demoConn = allowedConnectors.find((c) => c.isBuiltinDemo) ?? allowedConnectors[0]!;
+          const demoConn = allowedConnectors.find((c) => c.isBuiltinDemo);
+          if (!body.isWhisper && !pendingToolRequest && body.useMcpTools && demoConn) {
             if (/(create deployment ticket|deploy ticket|deployment ticket)/i.test(body.content)) {
               const envMatch = /\b(staging|production)\b/i.exec(body.content);
               const verMatch = /v\d+\.\d+\.\d+/i.exec(body.content);
@@ -254,8 +265,8 @@ export async function POST(
                     roomId: room.id,
                     parentMessageId: userMsg!.id,
                     role: "assistant",
-                    modelId: targetAliases[0] ?? "demo-gemini",
-                    providerId: "demo",
+                    modelId: targetAliases[0] ?? null,
+                    providerId: connRow.isBuiltinDemo ? "demo" : "mcp",
                     content: `Action paused for **Human-in-the-Loop (HITL) approval**: requesting \`${pendingToolRequest.toolName}\` on **${connRow.name}**. An Admin or Owner must approve before execution.`,
                     isWhisper: body.isWhisper,
                     whisperOwnerId: body.isWhisper ? user.id : null,
@@ -351,22 +362,10 @@ export async function POST(
             }
           }
 
-          // 3. Retrieve strictly room-isolated RAG citations
-          let citations: CitationItem[] = [];
-          const ragAllowed = body.useRag && (activePersona ? activePersona.ragEnabled : true);
-          if (ragAllowed) {
-            citations = await retrieveRoomCitations({
-              workspaceId: room.workspaceId,
-              roomId: room.id,
-              userId: user.id,
-              query: body.content,
-              topK: 3,
-            });
-          }
-
-          // 4. Load recent history with speaker attribution (respecting whisper scope & fork parent)
+          // 4. Load recent history with speaker attribution (respecting whisper scope)
           const historyRows = await db
             .select({
+              id: messages.id,
               role: messages.role,
               content: messages.content,
               modelId: messages.modelId,
@@ -382,16 +381,19 @@ export async function POST(
               and(
                 eq(messages.workspaceId, room.workspaceId),
                 eq(messages.roomId, room.id),
-                body.parentMessageId
-                  ? or(eq(messages.id, body.parentMessageId), eq(messages.parentMessageId, body.parentMessageId))
-                  : undefined,
+                eq(messages.status, "complete"),
+                sql`(${messages.createdAt}, ${messages.id}) <= (SELECT created_at, id FROM messages
+                  WHERE id = ${userMsg!.id} AND workspace_id = ${room.workspaceId} AND room_id = ${room.id})`,
+                sql`${messages.metadata}->>'sample' IS DISTINCT FROM 'true'`,
+                targetAliases.some((alias) => resolveModel(alias).isDemo)
+                  ? undefined : sql`${messages.providerId} IS DISTINCT FROM 'demo'`,
                 or(
                   eq(messages.isWhisper, false),
                   body.isWhisper ? eq(messages.whisperOwnerId, user.id) : sql`false`,
                 ),
               ),
             )
-            .orderBy(asc(messages.createdAt));
+            .orderBy(asc(messages.createdAt), asc(messages.id));
 
           const availableTools = allowedConnectors.flatMap((c) =>
             (c.cachedTools ?? []).map((t) => ({
@@ -402,6 +404,7 @@ export async function POST(
           );
 
           const builtPrompt = buildSpeakerAttributedPrompt({
+            projectInstructions: ws.instructions,
             roomName: room.name,
             roomDescription: room.description,
             rollingSummary: room.summaryText,
@@ -410,7 +413,8 @@ export async function POST(
             availableTools,
             history: historyRows.map((h) => ({
               role: h.role as "user" | "assistant" | "system" | "tool",
-              content: h.content,
+              content: body.replyToId && h.id === userMsg!.id
+                ? `Replying to: “${quoted}”\n${h.content}` : h.content,
               modelId: h.modelId,
               personaSlug: h.personaSlug,
               authorDisplayName: h.authorDisplayName,
@@ -445,7 +449,7 @@ export async function POST(
               .values({
                 workspaceId: room.workspaceId,
                 roomId: room.id,
-                parentMessageId: body.parentMessageId ?? userMsg!.id,
+                parentMessageId: userMsg!.id,
                 role: "assistant",
                 modelId: modelDef.alias,
                 providerId: modelDef.provider,
@@ -518,8 +522,10 @@ export async function POST(
                 roomId: room.id,
                 userId: user.id,
                 requestedModelAlias: modelAlias,
+                availableModels: available,
                 systemPrompt: builtPrompt.systemPrompt,
                 messages: builtPrompt.messages,
+                image,
                 userPrompt: body.content,
                 citations,
                 personaSlug: activePersona?.slug ?? null,

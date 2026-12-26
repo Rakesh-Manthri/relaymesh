@@ -1,14 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { computeLineDiff, type CitationItem } from "@relaymesh/shared";
+import { computeLineDiff, type CitationItem } from "@relaymesh/shared/browser";
 import {
   BookOpen,
   Check,
   Copy,
   Download,
   FileCode2,
-  GitBranch,
   Play,
   PlugZap,
   Plus,
@@ -24,7 +23,6 @@ import type {
   ArtifactDTO,
   ConnectorDTO,
   DigestDTO,
-  MessageDTO,
   ResourceDTO,
   Role,
 } from "@/lib/client-types";
@@ -32,11 +30,16 @@ import { MermaidDiagram } from "./mermaid-diagram";
 
 export type DrawerTab = "artifacts" | "kb" | "mcp" | "digest";
 
+function isImage(file: ResourceDTO) {
+  return ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.mimeType);
+}
+
 export function RightDrawer({
   open,
   tab,
   onTabChange,
   onClose,
+  userId,
   roomId,
   workspaceId,
   role,
@@ -44,21 +47,21 @@ export function RightDrawer({
   selectedArtifactId,
   onSelectArtifact,
   resources,
+  onUseSource,
   activeCitation,
   onClearCitation,
   connectors,
   digests,
-  forkThreads,
   onRefreshRoom,
   onRefreshConnectors,
   onTriggerMcpTool,
-  onMergeFork,
   onGenerateDigest,
 }: {
   open: boolean;
   tab: DrawerTab;
   onTabChange: (tab: DrawerTab) => void;
   onClose: () => void;
+  userId: string;
   roomId: string;
   workspaceId: string;
   role: Role;
@@ -66,20 +69,23 @@ export function RightDrawer({
   selectedArtifactId: string | null;
   onSelectArtifact: (id: string) => void;
   resources: ResourceDTO[];
+  onUseSource: (file: ResourceDTO) => void;
   activeCitation: CitationItem | null;
   onClearCitation: () => void;
   connectors: ConnectorDTO[];
   digests: DigestDTO[];
-  forkThreads: Array<{ parent: MessageDTO; replies: MessageDTO[] }>;
   onRefreshRoom: () => void;
   onRefreshConnectors: () => void;
   onTriggerMcpTool: (connectorId: string, toolName: string, args: Record<string, unknown>) => void;
-  onMergeFork: (parentMessageId: string) => void;
   onGenerateDigest: () => void;
 }) {
   const [artifactView, setArtifactView] = useState<"preview" | "code" | "diff">("preview");
   const [newNoteTitle, setNewNoteTitle] = useState("");
   const [newNoteContent, setNewNoteContent] = useState("");
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [uploadTitle, setUploadTitle] = useState("");
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
+  const [visibility, setVisibility] = useState<ResourceDTO["visibility"]>("room");
   const [kbSearchQuery, setKbSearchQuery] = useState("");
   const [kbSearchResults, setKbSearchResults] = useState<CitationItem[]>([]);
   const [kbBusy, setKbBusy] = useState(false);
@@ -107,19 +113,66 @@ export function RightDrawer({
       ) ?? null
     : null;
 
+  const manageFile = async (file: ResourceDTO, remove = false) => {
+    if (remove && !window.confirm(`Delete “${file.title}” for everyone with access? Existing quotes in messages remain.`)) return;
+    setKbError(null);
+    try {
+      const response = await fetch(`/api/rooms/${roomId}/resources?${remove ? "resourceId" : "download"}=${file.id}`, {
+        method: remove ? "DELETE" : "GET",
+      });
+      if (!response.ok) throw new Error((await response.json()).error || "File unavailable. Please upload it again.");
+      if (remove) {
+        setKbSearchResults([]);
+        onClearCitation();
+        onRefreshRoom();
+      } else {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(await response.blob());
+        link.download = file.filename;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      }
+    } catch (error) {
+      setKbError(error instanceof Error ? error.message : "Please retry.");
+    }
+  };
+
+  const renameFile = async (id: string, title: string) => {
+    setKbBusy(true);
+    setKbError(null);
+    try {
+      const response = await fetch(`/api/rooms/${roomId}/resources`, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, title: title.trim() }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error ?? "Rename failed.");
+      setEditing(null);
+      setKbSearchResults([]);
+      onClearCitation();
+      onRefreshRoom();
+    } catch (err) {
+      setKbError(err instanceof Error ? err.message : "Could not rename file.");
+    } finally {
+      setKbBusy(false);
+    }
+  };
+
   const uploadFile = async (file: File) => {
     setKbBusy(true);
     setKbError(null);
     try {
       const form = new FormData();
       form.append("file", file);
-      form.append("title", file.name);
+      form.append("visibility", visibility);
+      form.append("title", uploadTitle.trim());
       const res = await fetch(`/api/rooms/${roomId}/resources`, {
         method: "POST",
         body: form,
       });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error ?? "Upload failed");
+      if (res.status === 413) throw new Error("Choose a file up to 4 MB.");
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? "Upload failed. Please retry.");
+      setPendingFile(null);
+      setUploadTitle("");
       onRefreshRoom();
     } catch (err) {
       setKbError(err instanceof Error ? err.message : "Upload failed");
@@ -137,7 +190,7 @@ export function RightDrawer({
       const res = await fetch(`/api/rooms/${roomId}/resources`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title: newNoteTitle, content: newNoteContent }),
+        body: JSON.stringify({ title: newNoteTitle, content: newNoteContent, visibility }),
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(data.error ?? "Could not index note");
@@ -248,7 +301,7 @@ export function RightDrawer({
 
   const tabs: Array<{ id: DrawerTab; label: string; icon: typeof FileCode2 }> = [
     { id: "artifacts", label: "Canvas", icon: FileCode2 },
-    { id: "kb", label: "RAG", icon: BookOpen },
+    { id: "kb", label: "Files", icon: BookOpen },
     { id: "mcp", label: "MCP", icon: PlugZap },
     { id: "digest", label: "Digest", icon: Sparkles },
   ];
@@ -265,7 +318,7 @@ export function RightDrawer({
               key={t.id}
               type="button"
               onClick={() => onTabChange(t.id)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer"
+              className="inline-flex items-center gap-1 px-1.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer"
               style={{
                 background: tab === t.id ? "var(--accent-soft)" : "transparent",
                 color: tab === t.id ? "var(--accent)" : "var(--text-secondary)",
@@ -454,6 +507,18 @@ export function RightDrawer({
 
         {tab === "kb" && (
           <div className="space-y-4">
+            <div className="space-y-2">
+              <p className="text-xs text-[var(--text-secondary)]">Project files are available to every member and their models in every channel. Files stay until removed.</p>
+              {role !== "guest" && <label className="flex items-center justify-between gap-2 text-xs font-medium">
+                Uploads and notes
+                <select className="border p-2 rounded-md bg-[var(--bg-elevated)]" value={visibility}
+                  onChange={(e) => setVisibility(e.target.value as ResourceDTO["visibility"])}>
+                  <option value="room">This channel</option>
+                  <option value="project">Entire project</option>
+                  <option value="private">Only me · Whisper</option>
+                </select>
+              </label>}
+            </div>
             {activeCitation && (
               <div
                 className="rounded-xl border p-3 space-y-1.5"
@@ -480,19 +545,25 @@ export function RightDrawer({
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-                  Room Knowledge Base (Isolated)
+                  Shared resources
                 </h3>
                 {role !== "guest" && (
                   <label className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-md text-white cursor-pointer" style={{ background: "var(--accent)" }}>
                     <Upload className="h-3 w-3" />
-                    Upload
+                    Choose file
                     <input
                       type="file"
                       className="hidden"
-                      accept=".md,.txt,.csv,.json,.pdf,.ts,.tsx,.js,.py"
+                      aria-label="Choose resource file"
+                      disabled={kbBusy}
                       onChange={(e) => {
                         const file = e.target.files?.[0];
-                        if (file) void uploadFile(file);
+                        if (file) {
+                          const error = !file.size ? "This file is empty." : file.size > 4 * 1024 * 1024 ? "Choose a file up to 4 MB." : null;
+                          setKbError(error);
+                          setPendingFile(error ? null : file);
+                          setUploadTitle(file.name.slice(0, 255));
+                        }
                         e.target.value = "";
                       }}
                     />
@@ -500,6 +571,22 @@ export function RightDrawer({
                 )}
               </div>
 
+              {pendingFile && (
+                <form className="space-y-2 text-xs rounded-xl border p-3" onSubmit={(e) => { e.preventDefault(); void uploadFile(pendingFile); }}>
+                  <p className="truncate text-[var(--text-secondary)]">{pendingFile.name} · {Math.ceil(pendingFile.size / 1024)} KB</p>
+                  <label className="block">Resource name
+                    <input required maxLength={255} className="w-full mt-1 rounded-lg p-2 border bg-[var(--bg-canvas)]"
+                      value={uploadTitle} onChange={(e) => setUploadTitle(e.target.value)} />
+                  </label>
+                  <div className="flex justify-end gap-3">
+                    <button type="button" disabled={kbBusy} onClick={() => { setPendingFile(null); setKbError(null); }}>Cancel</button>
+                    <button type="submit" disabled={kbBusy || !uploadTitle.trim()} className="rounded-lg px-3 py-2 text-white bg-[var(--accent)] disabled:opacity-50">
+                      {kbBusy ? "Uploading…" : "Upload"}
+                    </button>
+                  </div>
+                </form>
+              )}
+              <p className="text-[11px] text-[var(--text-muted)]">Up to 4 MB per file. Text and readable PDFs are searchable.</p>
               {kbError && (
                 <div className="text-xs px-2.5 py-1.5 rounded border text-red-600 bg-red-50">{kbError}</div>
               )}
@@ -507,16 +594,39 @@ export function RightDrawer({
               <div className="space-y-1.5">
                 {resources.map((r) => (
                   <div key={r.id} className="rounded-lg border p-2.5" style={{ background: "var(--bg-elevated)" }}>
-                    <div className="text-xs font-medium truncate">{r.title}</div>
-                    <div className="text-[10px] font-mono flex items-center justify-between mt-0.5" style={{ color: "var(--text-muted)" }}>
-                      <span className="truncate">{r.filename}</span>
-                      <span>{r.chunkCount} chunks · pgvector</span>
+                    {editing?.id === r.id ? (
+                      <form className="flex gap-2 text-xs mb-2" onSubmit={(e) => { e.preventDefault(); void renameFile(r.id, editing.title); }}>
+                        <input autoFocus required aria-label="New resource name" maxLength={255} value={editing.title}
+                          onChange={(e) => setEditing({ id: r.id, title: e.target.value })}
+                          className="min-w-0 flex-1 p-2 border bg-[var(--bg-canvas)] rounded-lg" />
+                        <button type="submit" disabled={kbBusy || !editing.title.trim()}>Save</button>
+                        <button type="button" aria-label="Cancel rename" onClick={() => setEditing(null)}><X size={14}/></button>
+                      </form>
+                    ) : <div className="text-sm font-semibold break-words">{r.title}</div>}
+                    <details className="text-xs text-[var(--text-secondary)] mt-1">
+                      <summary className="cursor-pointer">
+                        {r.visibility === "project" ? "Project" : r.visibility === "room" ? "Channel" : "Private"} · Details
+                      </summary>
+                      <div className="space-y-1 py-2 break-words">
+                        <div>Uploaded <time dateTime={r.createdAt}>{new Date(r.createdAt).toLocaleString()}</time></div>
+                        <div>{r.filename} · {Math.ceil(r.sizeBytes / 1024)} KB</div>
+                        <div>{r.mimeType} · {r.chunkCount ? "Searchable" : isImage(r) ? "Image" : "Download only"}</div>
+                        {isImage(r) && <div role="img" aria-label={r.title} className="h-36 rounded-lg bg-contain bg-no-repeat bg-center"
+                          style={{ backgroundImage: `url("/api/rooms/${roomId}/resources?download=${r.id}&preview=1")` }} />}
+                      </div>
+                    </details>
+                    <div className="flex gap-3 text-xs mt-3 font-medium flex-wrap">
+                      {role !== "guest" && (r.chunkCount > 0 || isImage(r)) && <button onClick={() => onUseSource(r)}>Ask AI</button>}
+                      {role !== "guest" && (role === "owner" || role === "admin" || r.uploadedBy === userId) &&
+                        <button onClick={() => setEditing({ id: r.id, title: r.title })}>Rename</button>}
+                      <button onClick={() => void manageFile(r)}>Download</button>
+                      {(role === "owner" || role === "admin" || r.visibility === "private") && <button className="ml-auto text-[var(--danger)]" onClick={() => void manageFile(r, true)}>Delete</button>}
                     </div>
                   </div>
                 ))}
                 {resources.length === 0 && (
                   <div className="text-xs text-center py-4" style={{ color: "var(--text-muted)" }}>
-                    No files indexed in this room yet.
+                    No files in this chat yet.
                   </div>
                 )}
               </div>
@@ -524,10 +634,11 @@ export function RightDrawer({
 
             {role !== "guest" && (
               <form onSubmit={addNote} className="rounded-xl border p-3 space-y-2">
-                <div className="text-xs font-medium">Quick-index text / markdown note</div>
+                <div className="text-xs font-medium">Add a note</div>
                 <input
                   value={newNoteTitle}
                   onChange={(e) => setNewNoteTitle(e.target.value)}
+                  minLength={2} maxLength={120} required
                   placeholder="Title (e.g. Incident FAQ)"
                   className="w-full px-2.5 py-1.5 text-xs rounded border"
                   style={{ background: "var(--bg-surface)" }}
@@ -536,7 +647,8 @@ export function RightDrawer({
                   rows={3}
                   value={newNoteContent}
                   onChange={(e) => setNewNoteContent(e.target.value)}
-                  placeholder="Paste room-only knowledge to embed in pgvector…"
+                  required minLength={10} maxLength={200000}
+                  placeholder="Paste text or Markdown (at least 10 characters)…"
                   className="w-full px-2.5 py-1.5 text-xs rounded border"
                   style={{ background: "var(--bg-surface)" }}
                 />
@@ -546,7 +658,7 @@ export function RightDrawer({
                   className="w-full py-1.5 rounded text-xs font-medium text-white disabled:opacity-60 cursor-pointer"
                   style={{ background: "var(--accent)" }}
                 >
-                  {kbBusy ? "Indexing…" : "Embed into This Room"}
+                  {kbBusy ? "Indexing…" : "Save note"}
                 </button>
               </form>
             )}
@@ -556,7 +668,7 @@ export function RightDrawer({
                 <input
                   value={kbSearchQuery}
                   onChange={(e) => setKbSearchQuery(e.target.value)}
-                  placeholder="Test room-isolated vector search…"
+                  placeholder="Search resources…"
                   className="flex-1 px-2.5 py-1.5 text-xs rounded border"
                   style={{ background: "var(--bg-surface)" }}
                 />
@@ -705,7 +817,7 @@ export function RightDrawer({
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-                Thread Digest & Forks
+                Chat digest
               </h3>
               <button
                 type="button"
@@ -762,30 +874,6 @@ export function RightDrawer({
               </div>
             ))}
 
-            {forkThreads.length > 0 && (
-              <div className="pt-2 border-t space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-1.5" style={{ color: "var(--text-muted)" }}>
-                  <GitBranch className="h-3.5 w-3.5" />
-                  Forked Branches ({forkThreads.length})
-                </div>
-                {forkThreads.map((ft) => (
-                  <div key={ft.parent.id} className="rounded-lg border p-2.5 space-y-1.5">
-                    <div className="text-[11px] line-clamp-2 font-medium">{ft.parent.content}</div>
-                    <div className="flex items-center justify-between text-[10px]" style={{ color: "var(--text-muted)" }}>
-                      <span>{ft.replies.length} branch message(s)</span>
-                      <button
-                        type="button"
-                        onClick={() => onMergeFork(ft.parent.id)}
-                        className="font-medium px-2 py-0.5 rounded border cursor-pointer"
-                        style={{ color: "var(--accent)", borderColor: "var(--accent-border)" }}
-                      >
-                        Merge Summary
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         )}
       </div>

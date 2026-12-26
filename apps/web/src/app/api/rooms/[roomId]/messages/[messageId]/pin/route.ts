@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import { broadcastEvent } from "@/lib/realtime";
 import { getDb } from "@/db";
 import { messages } from "@/db/schema";
 import { requireRoomAccess, requireUser } from "@/lib/auth";
@@ -17,7 +18,7 @@ export async function POST(
     const [msg] = await db
       .select()
       .from(messages)
-      .where(and(eq(messages.id, messageId), eq(messages.roomId, room.id)))
+      .where(and(eq(messages.id, messageId), eq(messages.roomId, room.id), eq(messages.isWhisper, false)))
       .limit(1);
     if (!msg) throw new HttpError(404, "Message not found", "NOT_FOUND");
 
@@ -27,6 +28,9 @@ export async function POST(
       .where(eq(messages.id, messageId))
       .returning({ id: messages.id, isPinned: messages.isPinned });
 
+    await broadcastEvent(room.workspaceId, room.id, {
+      type: "message:pinned", workspaceId: room.workspaceId, roomId: room.id, payload: updated!,
+    });
     return jsonOk({ ok: true, message: updated });
   } catch (err) {
     return handleApiError(err);

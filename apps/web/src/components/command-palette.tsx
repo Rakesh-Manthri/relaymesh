@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { MODEL_CATALOG } from "@relaymesh/shared";
+import { MODEL_CATALOG } from "@relaymesh/shared/browser";
 import {
   BookOpen,
   Bot,
@@ -31,7 +31,7 @@ export function CommandPalette({
   rooms,
   personas,
   onSelectRoom,
-  onInsertMention,
+  available, onModel, onPersona,
   onOpenDrawer,
   onToggleWhisper,
   onGenerateDigest,
@@ -42,7 +42,9 @@ export function CommandPalette({
   rooms: RoomDTO[];
   personas: PersonaDTO[];
   onSelectRoom: (roomId: string) => void;
-  onInsertMention: (token: string) => void;
+  available: string[];
+  onModel: (alias: string) => void;
+  onPersona: (slug: string) => void;
   onOpenDrawer: (tab: "artifacts" | "kb" | "mcp" | "digest") => void;
   onToggleWhisper: () => void;
   onGenerateDigest: () => void;
@@ -93,7 +95,7 @@ export function CommandPalette({
     {
       id: "tab-kb",
       group: "Panels",
-      label: "Open Knowledge Base (RAG)",
+      label: "Open shared resources",
       hint: "Upload PDF/MD/TXT and search chunks",
       icon: BookOpen,
       action: () => onOpenDrawer("kb"),
@@ -114,21 +116,21 @@ export function CommandPalette({
       icon: KeyRound,
       action: () => onOpenSettings("vault"),
     },
-    ...MODEL_CATALOG.slice(0, 6).map((m) => ({
+    ...MODEL_CATALOG.filter((m) => available.includes(m.alias)).map((m) => ({
       id: `model-${m.alias}`,
-      group: "Mention Model",
-      label: `@${m.alias}`,
+      group: "Choose model",
+      label: m.shortLabel,
       hint: m.label,
       icon: Bot,
-      action: () => onInsertMention(`@${m.alias} `),
+      action: () => onModel(m.alias),
     })),
     ...personas.map((p) => ({
       id: `persona-${p.slug}`,
-      group: "Mention Persona",
-      label: `@${p.slug}`,
+      group: "Choose persona",
+      label: p.name,
       hint: p.name,
       icon: Command,
-      action: () => onInsertMention(`@${p.slug} `),
+      action: () => onPersona(p.slug),
     })),
   ];
 
@@ -158,7 +160,7 @@ export function CommandPalette({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to room, @model, @persona, panel, or action…"
+            placeholder="Find a channel, model, persona or action…"
             className="w-full bg-transparent text-sm outline-none"
           />
           <kbd className="rounded border px-1.5 py-0.5 text-[10px] font-mono" style={{ color: "var(--text-muted)" }}>

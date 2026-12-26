@@ -1,5 +1,6 @@
 "use client";
 
+import { AuthScreen } from "@/components/auth-screen";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
@@ -7,6 +8,7 @@ import { ArrowRight, CheckCircle2 } from "lucide-react";
 export default function AcceptInvitePage() {
   const params = useParams<{ code: string }>();
   const router = useRouter();
+  const [login, setLogin] = useState(false);
   const [status, setStatus] = useState<"idle" | "busy" | "done" | "error">("idle");
   const [message, setMessage] = useState<string>("");
 
@@ -16,8 +18,15 @@ export default function AcceptInvitePage() {
       const res = await fetch(`/api/invites/${encodeURIComponent(params.code)}/accept`, {
         method: "POST",
       });
-      const data = (await res.json()) as { error?: string; role?: string };
+      const data = (await res.json()) as { error?: string; role?: string; userId: string; workspaceId: string; roomId?: string };
+      if (res.status === 401) {
+        setLogin(true);
+        setStatus("idle");
+        return;
+      }
       if (!res.ok) throw new Error(data.error ?? "Invite could not be accepted.");
+      localStorage.setItem(`project:${data.userId}`, data.workspaceId);
+      if (data.roomId) sessionStorage.setItem(`invite:${data.userId}`, data.roomId);
       setStatus("done");
       setMessage(`Joined workspace as ${data.role ?? "member"}!`);
       setTimeout(() => router.push("/"), 1200);
@@ -26,6 +35,8 @@ export default function AcceptInvitePage() {
       setMessage(err instanceof Error ? err.message : "Failed to accept invite.");
     }
   };
+
+  if (login) return <AuthScreen onSuccess={() => { setLogin(false); void accept(); }} />;
 
   return (
     <main className="min-h-screen flex items-center justify-center p-6">

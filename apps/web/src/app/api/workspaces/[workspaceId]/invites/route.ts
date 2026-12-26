@@ -6,7 +6,7 @@ import {
   hashToken,
 } from "@relaymesh/shared";
 import { getDb } from "@/db";
-import { invites } from "@/db/schema";
+import { invites, rooms } from "@/db/schema";
 import { requireUser, requireWorkspaceMember } from "@/lib/auth";
 import { logAuditEvent } from "@/lib/audit";
 import { getEnv } from "@/lib/env";
@@ -58,6 +58,11 @@ export async function POST(
 
     const env = getEnv();
     const db = getDb();
+    if (body.roomId) {
+      const [room] = await db.select({ id: rooms.id }).from(rooms)
+        .where(and(eq(rooms.id, body.roomId), eq(rooms.workspaceId, workspaceId)));
+      if (!room) throw new HttpError(404, "Channel not found in this project.", "NOT_FOUND");
+    }
     const rawCode = generateOpaqueToken(18);
     const codeHash = hashToken(rawCode);
     const codePreview = `${rawCode.slice(0, 6)}…${rawCode.slice(-4)}`;

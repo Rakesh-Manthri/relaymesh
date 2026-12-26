@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildSpeakerAttributedPrompt,
+  SendMessageSchema, UpdateWorkspaceSettingsSchema, CreateResourceNoteSchema,
   canAccessConnector,
   canApproveToolExecution,
   canCancelStream,
@@ -210,5 +211,29 @@ describe("Artifact Extraction & Line Diff", () => {
     const diff = computeLineDiff("line1\nold", "line1\nnew");
     expect(diff.some((d) => d.type === "remove" && d.text === "old")).toBe(true);
     expect(diff.some((d) => d.type === "add" && d.text === "new")).toBe(true);
+  });
+});
+
+describe("Project context", () => {
+  it("keeps instructions separate from reference material and speaker history", () => {
+    const prompt = buildSpeakerAttributedPrompt({
+      roomName: "design", projectInstructions: "Always include a design checklist.",
+      personaPrompt: "Speak as a reviewer.",
+      history: [{ role: "user", content: "Discuss the brief", authorDisplayName: "Lou" }],
+    });
+    expect(prompt.systemPrompt).toContain("Project instructions:\nAlways include a design checklist.");
+    expect(prompt.systemPrompt).toContain("Speak as a reviewer.");
+    expect(prompt.messages).toHaveLength(1);
+    expect(prompt.messages[0]?.content).not.toContain("checklist");
+    expect(buildSpeakerAttributedPrompt({ roomName: "another", history: [] }).systemPrompt)
+      .not.toContain("checklist");
+  });
+
+  it("rejects empty messages, overlong instructions and more than three selections", () => {
+    const msg = { roomId: crypto.randomUUID(), content: "Hello" };
+    expect(SendMessageSchema.safeParse({ ...msg, content: "   " }).success).toBe(false);
+    expect(SendMessageSchema.safeParse({ ...msg, selectedModels: ["a", "b", "c", "d"] }).success).toBe(false);
+    expect(UpdateWorkspaceSettingsSchema.safeParse({ instructions: "x".repeat(4001) }).success).toBe(false);
+    expect(CreateResourceNoteSchema.parse({ ...msg, title: "Note", content: "Only this room." }).visibility).toBe("room");
   });
 });

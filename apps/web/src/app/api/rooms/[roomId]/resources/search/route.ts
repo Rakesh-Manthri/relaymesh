@@ -21,6 +21,7 @@ export async function GET(
       userId: user.id,
       query,
       topK: 5,
+      includePrivate: true,
     });
 
     return jsonOk({ roomId: room.id, workspaceId: room.workspaceId, citations });

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq, and } from "drizzle-orm";
+import { projectFields } from "@/db/project";
+import { eq, and, sql } from "drizzle-orm";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createDemoMcpServer } from "@relaymesh/mcp-test-server";
 import {
@@ -26,10 +27,10 @@ import {
   workspaceMembers,
   workspaces,
 } from "@/db/schema";
-import { ingestRoomResource, retrieveRoomCitations } from "@/lib/rag";
+import { readResource, renameResource, deleteRoomResource, listResources, ingestRoomResource, retrieveRoomCitations } from "@/lib/rag";
 import { broadcastEvent, getRealtimeAdapter, roomChannel, whisperChannel } from "@/lib/realtime";
 import { acquireRoomStreamLock, releaseRoomStreamLock } from "@/lib/stream-lock";
-import { resolveProviderApiKey } from "@/lib/vault";
+import { availableModelAliases, resolveProviderApiKey } from "@/lib/vault";
 import { discoverConnectorTools, executeConnectorTool } from "@/lib/mcp-client";
 
 process.env.DATABASE_URL =
@@ -132,6 +133,20 @@ describe("Layers 3-6: Database, Isolation, Realtime, Concurrency, MCP HITL & Sec
     await closeDb();
   });
 
+  it("loads workspaces before and after the project instructions migration", async () => {
+    await getDb().transaction(async (tx) => {
+      // Shadow the real relation only on this connection, without changing application data.
+      await tx.execute(sql`CREATE TEMP TABLE workspaces ON COMMIT DROP AS
+        SELECT * FROM public.workspaces WHERE id = ${wsId}`);
+      await tx.execute(sql`ALTER TABLE pg_temp.workspaces DROP COLUMN IF EXISTS instructions`);
+      const [legacy] = await tx.select(projectFields).from(workspaces);
+      expect(legacy?.instructions).toBe("");
+      await tx.execute(sql`ALTER TABLE pg_temp.workspaces ADD COLUMN instructions text DEFAULT 'Be concise'`);
+      const [current] = await tx.select(projectFields).from(workspaces);
+      expect(current?.instructions).toBe("Be concise");
+    });
+  });
+
   it("Layer 3a: Password hashing and invite lifecycle (create/expire/revoke)", async () => {
     expect(verifyPassword("AdminPass!123", hashPassword("AdminPass!123"))).toBe(true);
     expect(verifyPassword("WrongPass", hashPassword("AdminPass!123"))).toBe(false);
@@ -214,6 +229,56 @@ describe("Layers 3-6: Database, Isolation, Realtime, Concurrency, MCP HITL & Sec
       topK: 5,
     });
     expect(hitsCrossWs).toHaveLength(0);
+  });
+
+  it("shares only explicitly published resources and checks scope before deletion", async () => {
+    const input = {
+      workspaceId: wsId, roomId: roomAId, uploadedBy: adminId, title: "Field manual",
+      filename: "manual.txt", mimeType: "text/plain", buffer: Buffer.from("Archive code: BASALT-774."),
+    };
+    const project = await ingestRoomResource({ ...input, visibility: "project" });
+    const personal = await ingestRoomResource({ ...input, visibility: "private" });
+    const channel = await ingestRoomResource(input);
+    const visible = await listResources(wsId, roomBId, memberId);
+    expect(visible.filter((file) => file.filename === input.filename).map((file) => file.id)).toEqual([project.id]);
+    const search = { workspaceId: wsId, roomId: roomBId, userId: memberId, query: "BASALT-774", resourceId: project.id };
+    expect((await retrieveRoomCitations(search))[0]?.snippet).toContain("BASALT-774");
+    expect(await retrieveRoomCitations({ ...search, workspaceId: wsOtherId })).toEqual([]);
+    const secret = { ...search, roomId: roomAId, resourceId: personal.id };
+    expect(await retrieveRoomCitations({ ...secret, includePrivate: true })).toEqual([]);
+    expect(await retrieveRoomCitations({ ...secret, userId: adminId })).toEqual([]);
+    expect(await retrieveRoomCitations({ ...secret, userId: adminId, includePrivate: true })).toHaveLength(1);
+    expect(await deleteRoomResource(wsOtherId, roomBId, project.id)).toBe(false);
+    expect(await deleteRoomResource(wsId, roomBId, channel.id)).toBe(false);
+    expect((await listResources(wsId, roomAId, adminId)).map((r) => r.id))
+      .toEqual(expect.arrayContaining([channel.id, project.id, personal.id]));
+    expect(await deleteRoomResource(wsId, roomBId, project.id)).toBe(true);
+    expect(await retrieveRoomCitations(search)).toEqual([]);
+  });
+
+  it("preserves bytes and ownership when renaming across channels", async () => {
+    const input = {
+      workspaceId: wsId, roomId: roomAId, uploadedBy: memberId, title: "Initial",
+      filename: "manual.txt", mimeType: "text/plain", buffer: Buffer.from("  Exact source 👋\r\n"),
+    };
+    const shared = await ingestRoomResource({ ...input, visibility: "project" });
+    const hidden = await ingestRoomResource({ ...input, visibility: "private" });
+    const channel = await ingestRoomResource(input);
+    await expect(readResource(wsId, roomBId, channel.id, memberId)).rejects.toMatchObject({ status: 404 });
+    await expect(readResource(wsId, roomAId, hidden.id)).rejects.toMatchObject({ status: 404 });
+    await expect(readResource(wsOtherId, roomBId, shared.id, outsiderId)).rejects.toMatchObject({ status: 404 });
+    await expect(renameResource(wsId, roomAId, hidden.id, "Exposed", adminId, true))
+      .rejects.toMatchObject({ status: 404 });
+    const renamed = await renameResource(wsId, roomBId, shared.id, "Renamed", memberId, false);
+    expect(renamed.createdAt).toEqual(shared.createdAt);
+    expect(renamed.filename).toBe(input.filename);
+    expect((await readResource(wsId, roomBId, shared.id, adminId)).bytes).toEqual(input.buffer);
+    const results = await retrieveRoomCitations({
+      workspaceId: wsId, roomId: roomBId, userId: adminId, query: "source", resourceId: shared.id,
+    });
+    expect(results[0]?.resourceTitle).toBe("Renamed");
+    expect(await deleteRoomResource(wsId, roomBId, shared.id)).toBe(true);
+    await expect(readResource(wsId, roomBId, shared.id, memberId)).rejects.toMatchObject({ status: 404 });
   });
 
   it("Layer 4a: Realtime fan-out delivers identical streamed chunks to multiple clients & isolates whispers", async () => {
@@ -467,6 +532,9 @@ describe("Layers 3-6: Database, Isolation, Realtime, Concurrency, MCP HITL & Sec
       keyHint: "sk-l••••9999",
     });
 
+    expect(await availableModelAliases(wsId, adminId, ["demo-gpt"])).toEqual(["demo-gpt"]);
+    expect(await availableModelAliases(wsId, adminId, ["gpt"])).toEqual(["gpt"]);
+    if (!process.env.OPENAI_API_KEY) expect(await availableModelAliases(wsId, memberId, ["gpt"])).toEqual([]);
     const memberResolved = await resolveProviderApiKey(wsId, memberId, "openai");
     expect(memberResolved).toBeNull(); // Member must NEVER receive Admin's personal BYOK key
 

@@ -150,7 +150,7 @@ export type RealtimeEvent =
       payload: Record<string, unknown>;
     }
   | {
-      type: "resource:indexed";
+      type: "resource:indexed" | "message:pinned";
       roomId: string;
       workspaceId: string;
       payload: Record<string, unknown>;
