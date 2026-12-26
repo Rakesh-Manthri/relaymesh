@@ -121,6 +121,10 @@ export async function POST(
       const file = await readResource(room.workspaceId, room.id, body.resourceId, body.isWhisper ? user.id : undefined);
       if (file.image && targetAliases.every((alias) => !resolveModel(alias).isDemo)) {
         image = { mimeType: file.image, data: file.bytes.toString("base64") };
+      } else if (file.pdf && targetAliases.every((alias) => resolveModel(alias).provider === "gemini")) {
+        image = { mimeType: "application/pdf", data: file.bytes.toString("base64") };
+      } else if (file.pdf) {
+        throw new HttpError(400, "Scanned PDFs without embedded text require Gemini.", "UNSUPPORTED_MODEL_FOR_PDF");
       }
     }
     if (body.resourceId && !citations.length && !image) {

@@ -71,7 +71,11 @@ export async function readResource(workspaceId: string, roomId: string, resource
   if (!bytes || bytes.length !== file.size) {
     throw new HttpError(410, "Original file unavailable. Please upload it again.", "FILE_UNAVAILABLE");
   }
-  return { filename: file.filename, title: file.title, bytes, image: imageType(bytes) };
+  const isPdf =
+    bytes.subarray(0, 5).toString("ascii") === "%PDF-" ||
+    file.mime === "application/pdf" ||
+    /\.pdf$/i.test(file.filename);
+  return { filename: file.filename, title: file.title, bytes, image: imageType(bytes), pdf: isPdf };
 }
 
 export async function ingestRoomResource(input: {

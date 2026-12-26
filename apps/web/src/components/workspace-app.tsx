@@ -348,12 +348,15 @@ export function WorkspaceApp() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  // Auto-collapse right drawer on small screens and viewport shrink
+  // Auto-collapse right drawer only when viewport width crosses below desktop breakpoint
+  // (height-only resizes from the mobile on-screen keyboard must not close the drawer)
   useEffect(() => {
+    let lastWidth = window.innerWidth;
     const syncDrawer = () => {
-      if (window.innerWidth < 1024) setDrawerOpen(false);
+      const nextWidth = window.innerWidth;
+      if (lastWidth >= 1024 && nextWidth < 1024) setDrawerOpen(false);
+      lastWidth = nextWidth;
     };
-    queueMicrotask(syncDrawer);
     window.addEventListener("resize", syncDrawer);
     return () => window.removeEventListener("resize", syncDrawer);
   }, []);

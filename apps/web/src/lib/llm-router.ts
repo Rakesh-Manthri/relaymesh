@@ -441,7 +441,7 @@ async function streamGemini(
     },
   });
 
-  const perModelTimeoutMs = 15_000;
+  const perModelTimeoutMs = image?.mimeType === "application/pdf" ? 30_000 : 15_000;
   let res: Response | null = null;
   let lastError = "";
   let lastRateLimitStatus: number | null = null;

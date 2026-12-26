@@ -34,6 +34,10 @@ function isImage(file: ResourceDTO) {
   return ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.mimeType);
 }
 
+function isPdf(file: ResourceDTO) {
+  return file.mimeType === "application/pdf" || /\.pdf$/i.test(file.filename);
+}
+
 export function RightDrawer({
   open,
   tab,
@@ -610,13 +614,13 @@ export function RightDrawer({
                       <div className="space-y-1 py-2 break-words">
                         <div>Uploaded <time dateTime={r.createdAt}>{new Date(r.createdAt).toLocaleString()}</time></div>
                         <div>{r.filename} · {Math.ceil(r.sizeBytes / 1024)} KB</div>
-                        <div>{r.mimeType} · {r.chunkCount ? "Searchable" : isImage(r) ? "Image" : "Download only"}</div>
+                        <div>{r.mimeType} · {r.chunkCount ? "Searchable" : isImage(r) ? "Image" : isPdf(r) ? "PDF" : "Download only"}</div>
                         {isImage(r) && <div role="img" aria-label={r.title} className="h-36 rounded-lg bg-contain bg-no-repeat bg-center"
                           style={{ backgroundImage: `url("/api/rooms/${roomId}/resources?download=${r.id}&preview=1")` }} />}
                       </div>
                     </details>
                     <div className="flex gap-3 text-xs mt-3 font-medium flex-wrap">
-                      {role !== "guest" && (r.chunkCount > 0 || isImage(r)) && <button onClick={() => onUseSource(r)}>Ask AI</button>}
+                      {role !== "guest" && (r.chunkCount > 0 || isImage(r) || isPdf(r)) && <button onClick={() => onUseSource(r)}>Ask AI</button>}
                       {role !== "guest" && (role === "owner" || role === "admin" || r.uploadedBy === userId) &&
                         <button onClick={() => setEditing({ id: r.id, title: r.title })}>Rename</button>}
                       <button onClick={() => void manageFile(r)}>Download</button>
