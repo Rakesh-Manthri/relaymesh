@@ -1,3 +1,4 @@
+import { projectInstructions } from "@/db/project";
 import { asc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { roomMembers, rooms, workspaceMembers, workspaces } from "@/db/schema";
@@ -18,7 +19,7 @@ export async function GET(req: Request) {
         name: workspaces.name,
         slug: workspaces.slug,
         description: workspaces.description,
-        instructions: workspaces.instructions,
+        instructions: projectInstructions,
         defaultModel: workspaces.defaultModel,
         summaryModel: workspaces.summaryModel,
         allowedModels: workspaces.allowedModels,

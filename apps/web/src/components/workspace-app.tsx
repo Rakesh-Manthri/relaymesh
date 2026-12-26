@@ -183,15 +183,19 @@ export function WorkspaceApp() {
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
   }, []);
 
-  const loadSession = useCallback(async (preferredId?: string) => {
+  const loadSession = useCallback(async (preferredId?: string, afterLogin = false) => {
     try {
       const res = await fetch("/api/auth/me", { cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (afterLogin) throw new Error("Could not load your session. Please try again.");
+        return;
+      }
       const data = (await res.json()) as {
         user: AuthUser | null;
         workspaces: WorkspaceDTO[];
         rooms: RoomDTO[];
       };
+      if (afterLogin && !data.user) throw new Error("Session unavailable. Allow cookies and try again.");
       setUser(data.user);
       setWorkspaces(data.workspaces);
       setRooms(data.rooms);
@@ -785,7 +789,7 @@ export function WorkspaceApp() {
   }
 
   if (!user) {
-    return <AuthScreen onSuccess={() => void loadSession()} />;
+    return <AuthScreen onSuccess={() => loadSession(undefined, true)} />;
   }
 
   // Group Arena messages so they render side-by-side in a split card

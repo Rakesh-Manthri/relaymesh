@@ -1,3 +1,4 @@
+import { projectFields } from "@/db/project";
 import { and, asc, desc, eq, gte, isNull, or, sql } from "drizzle-orm";
 import { listResources } from "@/lib/rag";
 import { availableModelAliases } from "@/lib/vault";
@@ -32,7 +33,7 @@ export async function GET(
     const db = getDb();
 
     const [ws] = await db
-      .select()
+      .select(projectFields)
       .from(workspaces)
       .where(eq(workspaces.id, room.workspaceId))
       .limit(1);

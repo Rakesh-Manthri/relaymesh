@@ -1,3 +1,4 @@
+import { projectInstructions } from "@/db/project";
 import { eq } from "drizzle-orm";
 import { CreateWorkspaceSchema } from "@relaymesh/shared";
 import { getDb } from "@/db";
@@ -22,7 +23,7 @@ export async function GET(req: Request) {
         name: workspaces.name,
         slug: workspaces.slug,
         description: workspaces.description,
-        instructions: workspaces.instructions,
+        instructions: projectInstructions,
         defaultModel: workspaces.defaultModel,
         summaryModel: workspaces.summaryModel,
         allowedModels: workspaces.allowedModels,

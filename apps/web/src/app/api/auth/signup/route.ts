@@ -33,59 +33,63 @@ export async function POST(req: Request) {
     }
 
     const avatarColor = AVATAR_PALETTE[handle.length % AVATAR_PALETTE.length] ?? "#0F766E";
-    const [user] = await db
-      .insert(users)
-      .values({
-        email,
-        passwordHash: hashPassword(body.password),
-        displayName: body.displayName.trim(),
-        handle,
-        avatarColor,
-      })
-      .returning({
-        id: users.id,
-        email: users.email,
-        displayName: users.displayName,
-        handle: users.handle,
-        avatarColor: users.avatarColor,
+    const { user, ws, room } = await db.transaction(async (tx) => {
+      const [user] = await tx
+        .insert(users)
+        .values({
+          email,
+          passwordHash: hashPassword(body.password),
+          displayName: body.displayName.trim(),
+          handle,
+          avatarColor,
+        })
+        .returning({
+          id: users.id,
+          email: users.email,
+          displayName: users.displayName,
+          handle: users.handle,
+          avatarColor: users.avatarColor,
+        });
+
+      // Provision a personal workspace so every signed-up user has an immediate workspace
+      const slug = `${slugify(handle)}-ws-${user!.id.slice(0, 6)}`;
+      const [ws] = await tx
+        .insert(workspaces)
+        .values({
+          name: `${body.displayName.trim()}'s Workspace`,
+          slug,
+          description: "Personal collaborative AI workspace",
+          createdBy: user!.id,
+        })
+        .returning();
+
+      await tx.insert(workspaceMembers).values({
+        workspaceId: ws!.id,
+        userId: user!.id,
+        role: "owner",
       });
 
-    // Provision a personal workspace so every signed-up user has an immediate workspace
-    const slug = `${slugify(handle)}-ws-${user!.id.slice(0, 6)}`;
-    const [ws] = await db
-      .insert(workspaces)
-      .values({
-        name: `${body.displayName.trim()}'s Workspace`,
-        slug,
-        description: "Personal collaborative AI workspace",
-        createdBy: user!.id,
-      })
-      .returning();
+      const [room] = await tx
+        .insert(rooms)
+        .values({
+          workspaceId: ws!.id,
+          name: "general",
+          slug: "general",
+          description: "Main multiplayer AI room — invite teammates or choose a model.",
+          isPrivate: false,
+          createdBy: user!.id,
+        })
+        .returning();
 
-    await db.insert(workspaceMembers).values({
-      workspaceId: ws!.id,
-      userId: user!.id,
-      role: "owner",
+      await tx.insert(roomMembers).values({
+        roomId: room!.id,
+        userId: user!.id,
+        role: "owner",
+      });
+      await tx.insert(streamLocks).values({ roomId: room!.id, status: "idle", queue: [] });
+
+      return { user, ws, room };
     });
-
-    const [room] = await db
-      .insert(rooms)
-      .values({
-        workspaceId: ws!.id,
-        name: "general",
-        slug: "general",
-        description: "Main multiplayer AI room — invite teammates or choose a model.",
-        isPrivate: false,
-        createdBy: user!.id,
-      })
-      .returning();
-
-    await db.insert(roomMembers).values({
-      roomId: room!.id,
-      userId: user!.id,
-      role: "owner",
-    });
-    await db.insert(streamLocks).values({ roomId: room!.id, status: "idle", queue: [] });
 
     await logAuditEvent({
       workspaceId: ws!.id,

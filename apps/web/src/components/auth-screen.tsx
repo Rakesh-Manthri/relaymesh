@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ArrowRight, KeyRound, Lock, ShieldCheck, Sparkles, Users } from "lucide-react";
 import { useTheme } from "./providers";
 
-export function AuthScreen({ onSuccess }: { onSuccess: () => void }) {
+export function AuthScreen({ onSuccess }: { onSuccess: () => void | Promise<void> }) {
   const { theme, toggleTheme } = useTheme();
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
@@ -34,7 +34,7 @@ export function AuthScreen({ onSuccess }: { onSuccess: () => void }) {
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(data.error ?? "Authentication failed");
-      onSuccess();
+      await onSuccess();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not sign in");
     } finally {
@@ -53,7 +53,7 @@ export function AuthScreen({ onSuccess }: { onSuccess: () => void }) {
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(data.error ?? "Demo sign-in failed");
-      onSuccess();
+      await onSuccess();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Demo login failed");
     } finally {

@@ -71,7 +71,6 @@ export const workspaces = pgTable(
     name: text("name").notNull(),
     slug: text("slug").notNull(),
     description: text("description").notNull().default(""),
-    instructions: text("instructions").notNull().default(""),
     allowedModels: jsonb("allowed_models")
       .$type<string[]>()
       .notNull()

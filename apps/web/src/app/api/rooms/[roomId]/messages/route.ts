@@ -1,3 +1,4 @@
+import { projectFields } from "@/db/project";
 import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import {
   buildSpeakerAttributedPrompt,
@@ -54,7 +55,7 @@ export async function POST(
 
     const db = getDb();
     const [ws] = await db
-      .select()
+      .select(projectFields)
       .from(workspaces)
       .where(eq(workspaces.id, room.workspaceId))
       .limit(1);

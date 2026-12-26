@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq, and } from "drizzle-orm";
+import { projectFields } from "@/db/project";
+import { eq, and, sql } from "drizzle-orm";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createDemoMcpServer } from "@relaymesh/mcp-test-server";
 import {
@@ -130,6 +131,20 @@ describe("Layers 3-6: Database, Isolation, Realtime, Concurrency, MCP HITL & Sec
     if (memberId) await db.delete(users).where(eq(users.id, memberId));
     if (outsiderId) await db.delete(users).where(eq(users.id, outsiderId));
     await closeDb();
+  });
+
+  it("loads workspaces before and after the project instructions migration", async () => {
+    await getDb().transaction(async (tx) => {
+      // Shadow the real relation only on this connection, without changing application data.
+      await tx.execute(sql`CREATE TEMP TABLE workspaces ON COMMIT DROP AS
+        SELECT * FROM public.workspaces WHERE id = ${wsId}`);
+      await tx.execute(sql`ALTER TABLE pg_temp.workspaces DROP COLUMN IF EXISTS instructions`);
+      const [legacy] = await tx.select(projectFields).from(workspaces);
+      expect(legacy?.instructions).toBe("");
+      await tx.execute(sql`ALTER TABLE pg_temp.workspaces ADD COLUMN instructions text DEFAULT 'Be concise'`);
+      const [current] = await tx.select(projectFields).from(workspaces);
+      expect(current?.instructions).toBe("Be concise");
+    });
   });
 
   it("Layer 3a: Password hashing and invite lifecycle (create/expire/revoke)", async () => {

@@ -1,4 +1,5 @@
-import { eq } from "drizzle-orm";
+import { projectFields } from "@/db/project";
+import { eq, sql } from "drizzle-orm";
 import { UpdateWorkspaceSettingsSchema } from "@relaymesh/shared";
 import { getDb } from "@/db";
 import { workspaces } from "@/db/schema";
@@ -19,7 +20,6 @@ export async function PATCH(
     const db = getDb();
 
     const patch: Partial<typeof workspaces.$inferInsert> = {};
-    if (body.instructions !== undefined) patch.instructions = body.instructions;
     if (body.allowedModels !== undefined) patch.allowedModels = body.allowedModels;
     if (body.defaultModel !== undefined) patch.defaultModel = body.defaultModel;
     if (body.summaryModel !== undefined) patch.summaryModel = body.summaryModel;
@@ -27,15 +27,27 @@ export async function PATCH(
     if (body.dailyRequestLimit !== undefined) patch.dailyRequestLimit = body.dailyRequestLimit;
     if (body.cooldownSeconds !== undefined) patch.cooldownSeconds = body.cooldownSeconds;
 
-    if (Object.keys(patch).length === 0) {
+    if (Object.keys(patch).length === 0 && body.instructions === undefined) {
       throw new HttpError(400, "No settings provided to update.", "EMPTY_UPDATE");
     }
 
-    const [updated] = await db
-      .update(workspaces)
-      .set(patch)
-      .where(eq(workspaces.id, workspaceId))
-      .returning();
+    const updated = await db.transaction(async (tx) => {
+      if (body.instructions !== undefined) {
+        const columns = await tx.execute(sql`SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'workspaces' AND column_name = 'instructions'`);
+        if (!columns.rows.length && body.instructions) {
+          throw new HttpError(409, "Apply the project migration to enable instructions.", "MIGRATION_REQUIRED");
+        }
+        if (columns.rows.length) {
+          await tx.execute(sql`UPDATE workspaces SET instructions = ${body.instructions} WHERE id = ${workspaceId}`);
+        }
+      }
+      if (Object.keys(patch).length) {
+        await tx.update(workspaces).set(patch).where(eq(workspaces.id, workspaceId));
+      }
+      const [row] = await tx.select(projectFields).from(workspaces).where(eq(workspaces.id, workspaceId));
+      return row;
+    });
 
     await logAuditEvent({
       workspaceId,
@@ -43,7 +55,7 @@ export async function PATCH(
       action: "workspace.settings_updated",
       targetType: "workspace",
       targetId: workspaceId,
-      metadata: { ...patch, instructions: undefined },
+      metadata: patch,
     });
 
     return jsonOk({ workspace: updated });
