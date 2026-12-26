@@ -1,11 +1,6 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 
-async function signIn(page: Page, role: "Admin" | "Member") {
-  await page.goto("/");
-  await page.getByRole("button", { name: `Demo ${role}` }).click();
-  await expect(page.getByRole("heading", { name: "architecture", exact: true })).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator("article").first()).toBeVisible({ timeout: 15_000 });
-}
+import { signIn, simulateProviders } from "./sign-in";
 
 test("Project upload stays available to a different member and model across channels", async ({ browser }) => {
   const admin = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -16,7 +11,9 @@ test("Project upload stays available to a different member and model across chan
   await admin.getByTitle("Shared resources", { exact: true }).click();
   await admin.getByLabel("Uploads and notes").selectOption("project");
   await admin.locator('input[type=file]').setInputFiles({ name, mimeType: "text/plain", buffer });
+  await admin.getByRole("button", { name: "Upload", exact: true }).click();
   await expect(admin.getByText(name, { exact: true }).first()).toBeVisible({ timeout: 10000 });
+  await simulateProviders(member);
   await signIn(member, "Member");
   expect(await member.locator(".channel-feed").evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
   await member.getByRole("button", { name: "Open menu" }).click();
@@ -24,7 +21,7 @@ test("Project upload stays available to a different member and model across chan
   await expect(member.getByRole("heading", { name: "release-ops", exact: true })).toBeVisible();
   await member.getByRole("button", { name: "Open shared resources" }).click();
   const file = member.locator("div.rounded-lg.border").filter({ hasText: name }).last();
-  await expect(file.getByText("Project", { exact: true })).toBeVisible();
+  await expect(file.getByText("Project · Details", { exact: true })).toBeVisible();
   await expect(file.getByRole("button", { name: "Delete" })).toHaveCount(0);
   const downloaded = member.waitForEvent("download");
   await file.getByRole("button", { name: "Download" }).click();
@@ -35,7 +32,7 @@ test("Project upload stays available to a different member and model across chan
   expect(Buffer.concat(chunks)).toEqual(buffer);
   await file.getByRole("button", { name: "Ask AI" }).click();
   await member.getByRole("button", { name: "Select models" }).click();
-  await member.getByRole("button", { name: "Demo GPT", exact: true }).click();
+  await member.getByRole("button", { name: "GPT", exact: true }).click();
   await member.getByRole("button", { name: "Done", exact: true }).click();
   const sent = member.waitForResponse((res) => res.url().endsWith("/messages") && res.request().method() === "POST");
   await member.getByPlaceholder(/Message the room/).fill("Summarize the launch plan");
@@ -95,7 +92,7 @@ test("Project creation, instructions, channel switching, replies, search and pin
   await first.getByLabel("Message actions").click();
   await first.getByRole("button", { name: "Save to project" }).click();
   await expect(page.getByRole("heading", { name: "Shared resources" })).toBeVisible();
-  await expect(page.getByText("Project", { exact: true })).toBeVisible();
+  await expect(page.getByText("Project · Details", { exact: true })).toBeVisible();
   await page.getByLabel("Close right drawer").click();
   await page.getByLabel("Create room").click();
   await page.getByPlaceholder("new-room").fill("notes");

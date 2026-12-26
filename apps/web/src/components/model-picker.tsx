@@ -35,7 +35,7 @@ export function ModelPicker({ available, selected, onChange, onKeys }: {
           <button className="picker-item" aria-pressed={!selected.length} onClick={() => { onChange([]); setOpen(false); }}>
             <Users size={16} /> People only {!selected.length && <Check className="ml-auto" size={15} />}
           </button>
-          <p className="p-2 text-[11px] text-[var(--text-muted)]">Choose up to three models to compare answers.</p>
+          <p className="p-2 text-[11px] text-[var(--text-muted)]">{available.length ? "Choose up to three models to compare answers." : "Connect a provider to use AI in this chat."}</p>
           {MODEL_CATALOG.filter((m) => available.includes(m.alias)).map((m) => {
             const active = selected.includes(m.alias);
             return <button key={m.id} className="picker-item" aria-pressed={active} disabled={!active && selected.length >= 3}

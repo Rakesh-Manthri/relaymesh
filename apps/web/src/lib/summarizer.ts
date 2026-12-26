@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { messages, rooms } from "@/db/schema";
 
@@ -14,15 +14,19 @@ export interface DigestPayload {
  * Generates a structured thread digest extracting decisions, open questions, and action items.
  * Lightweight deterministic extraction runs at zero token cost (preserving primary quotas).
  */
-export async function generateRoomDigest(roomId: string, roomName: string): Promise<DigestPayload> {
+export async function generateRoomDigest(workspaceId: string, roomId: string, roomName: string): Promise<DigestPayload> {
   const db = getDb();
-  const rows = await db
+  const publicMsgs = await db
     .select()
     .from(messages)
-    .where(eq(messages.roomId, roomId))
+    .where(and(
+      eq(messages.workspaceId, workspaceId), eq(messages.roomId, roomId),
+      eq(messages.isWhisper, false), eq(messages.status, "complete"),
+      sql`${messages.providerId} IS DISTINCT FROM 'demo'`,
+      sql`${messages.metadata}->>'sample' IS DISTINCT FROM 'true'`,
+    ))
     .orderBy(asc(messages.createdAt));
 
-  const publicMsgs = rows.filter((m) => !m.isWhisper);
   const decisions: string[] = [];
   const openQuestions: string[] = [];
   const actionItems: Array<{ task: string; owner: string; priority: string }> = [];
@@ -87,7 +91,7 @@ export async function generateRoomDigest(roomId: string, roomName: string): Prom
   await db
     .update(rooms)
     .set({ summaryText, summaryUpToMessageId: latestId })
-    .where(eq(rooms.id, roomId));
+    .where(and(eq(rooms.workspaceId, workspaceId), eq(rooms.id, roomId)));
 
   return {
     title,

@@ -113,6 +113,7 @@ export interface ArtifactDTO {
 }
 
 export interface ResourceDTO {
+  uploadedBy: string;
   id: string;
   title: string;
   filename: string;

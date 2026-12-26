@@ -27,7 +27,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "@/db/schema";
-import { deleteRoomResource, listResources, ingestRoomResource, retrieveRoomCitations } from "@/lib/rag";
+import { readResource, renameResource, deleteRoomResource, listResources, ingestRoomResource, retrieveRoomCitations } from "@/lib/rag";
 import { broadcastEvent, getRealtimeAdapter, roomChannel, whisperChannel } from "@/lib/realtime";
 import { acquireRoomStreamLock, releaseRoomStreamLock } from "@/lib/stream-lock";
 import { availableModelAliases, resolveProviderApiKey } from "@/lib/vault";
@@ -254,6 +254,31 @@ describe("Layers 3-6: Database, Isolation, Realtime, Concurrency, MCP HITL & Sec
       .toEqual(expect.arrayContaining([channel.id, project.id, personal.id]));
     expect(await deleteRoomResource(wsId, roomBId, project.id)).toBe(true);
     expect(await retrieveRoomCitations(search)).toEqual([]);
+  });
+
+  it("preserves bytes and ownership when renaming across channels", async () => {
+    const input = {
+      workspaceId: wsId, roomId: roomAId, uploadedBy: memberId, title: "Initial",
+      filename: "manual.txt", mimeType: "text/plain", buffer: Buffer.from("  Exact source 👋\r\n"),
+    };
+    const shared = await ingestRoomResource({ ...input, visibility: "project" });
+    const hidden = await ingestRoomResource({ ...input, visibility: "private" });
+    const channel = await ingestRoomResource(input);
+    await expect(readResource(wsId, roomBId, channel.id, memberId)).rejects.toMatchObject({ status: 404 });
+    await expect(readResource(wsId, roomAId, hidden.id)).rejects.toMatchObject({ status: 404 });
+    await expect(readResource(wsOtherId, roomBId, shared.id, outsiderId)).rejects.toMatchObject({ status: 404 });
+    await expect(renameResource(wsId, roomAId, hidden.id, "Exposed", adminId, true))
+      .rejects.toMatchObject({ status: 404 });
+    const renamed = await renameResource(wsId, roomBId, shared.id, "Renamed", memberId, false);
+    expect(renamed.createdAt).toEqual(shared.createdAt);
+    expect(renamed.filename).toBe(input.filename);
+    expect((await readResource(wsId, roomBId, shared.id, adminId)).bytes).toEqual(input.buffer);
+    const results = await retrieveRoomCitations({
+      workspaceId: wsId, roomId: roomBId, userId: adminId, query: "source", resourceId: shared.id,
+    });
+    expect(results[0]?.resourceTitle).toBe("Renamed");
+    expect(await deleteRoomResource(wsId, roomBId, shared.id)).toBe(true);
+    await expect(readResource(wsId, roomBId, shared.id, memberId)).rejects.toMatchObject({ status: 404 });
   });
 
   it("Layer 4a: Realtime fan-out delivers identical streamed chunks to multiple clients & isolates whispers", async () => {

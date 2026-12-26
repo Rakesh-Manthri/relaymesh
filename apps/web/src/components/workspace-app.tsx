@@ -1,15 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveModel, type CitationItem, type PresenceUser, type StreamQueueItem } from "@relaymesh/shared/browser";
 import {
-  Activity, Bell, BellOff, Bot, FolderOpen, Search, Reply, BookmarkPlus, Settings, MessagesSquare, Paperclip,
+  Palette, MessageCircle, ArrowUp, Activity, Bell, BellOff, Bot, FolderOpen, Search, Reply, BookmarkPlus, Settings, MessagesSquare, Paperclip,
   Award,
   BookOpen,
   Command,
   FileCode2,
   GitBranch,
-  Hash,
   KeyRound,
   Lock,
   LogOut,
@@ -19,7 +18,6 @@ import {
   Pin,
   PlugZap,
   Plus,
-  Send,
   Share2,
   ShieldAlert,
   ShieldCheck,
@@ -46,6 +44,7 @@ import type {
   ToolApprovalDTO,
   WorkspaceDTO,
 } from "@/lib/client-types";
+import { ChatBackground } from "./chat-background";
 import { ModelPicker } from "./model-picker";
 import { AuthScreen } from "./auth-screen";
 import { CommandPalette } from "./command-palette";
@@ -55,6 +54,36 @@ import { RightDrawer, type DrawerTab } from "./right-drawer";
 import { SettingsModal, type SettingsTab } from "./settings-modal";
 
 const REACTION_EMOJIS = ["👍", "🎯", "🔥", "🧪", "💡"];
+interface Draft {
+  composer: string;
+  selectedModels: string[];
+  persona: string | null;
+  isWhisper: boolean;
+  reply: MessageDTO | null;
+  source: ResourceDTO | null;
+  sending: boolean;
+}
+const blankDraft: Draft = {
+  composer: "", selectedModels: [], persona: null, isWhisper: false, reply: null, source: null, sending: false,
+};
+
+function isSample(msg: MessageDTO) {
+  return msg.providerId === "demo" || msg.metadata?.sample === true;
+}
+
+function modelName(id: string | null) {
+  const model = resolveModel(id);
+  return model.isDemo ? "Assistant" : model.shortLabel;
+}
+
+function dayLabel(date: Date) {
+  const today = new Date();
+  if (date.toDateString() === today.toDateString()) return "Today";
+  today.setDate(today.getDate() - 1);
+  return date.toDateString() === today.toDateString() ? "Yesterday"
+    : date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
 export function WorkspaceApp() {
   const { theme, toggleTheme } = useTheme();
   const [booting, setBooting] = useState(true);
@@ -82,12 +111,22 @@ export function WorkspaceApp() {
   }>({ status: "idle", queue: [] });
   const [usage, setUsage] = useState({ roomTokensToday: 0, roomRequestsToday: 0, roomDailyTokenLimit: 200_000 });
 
-  const [composer, setComposer] = useState("");
-  const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  // Keep drafts in memory. Async mutations always retain the originating channel ID.
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const { composer, selectedModels, persona, isWhisper, reply, source, sending } =
+    (activeRoomId && drafts[activeRoomId]) || blankDraft;
+  function changeDraft(patch: Partial<Draft>) {
+    if (activeRoomId) setDrafts((prev) => ({
+      ...prev, [activeRoomId]: { ...(prev[activeRoomId] ?? blankDraft), ...patch },
+    }));
+  }
   const [available, setAvailable] = useState<string[]>([]);
-  const [persona, setPersona] = useState<string | null>(null);
-  const [source, setSource] = useState<ResourceDTO | null>(null);
-  const [reply, setReply] = useState<MessageDTO | null>(null);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [branch, setBranch] = useState<MessageDTO | null>(null);
+  const [branchName, setBranchName] = useState("");
+  const [branchBusy, setBranchBusy] = useState(false);
+  const [menuPosition, setMenuPosition] = useState({ left: 0, top: 0 });
+  const [loadedRoom, setLoadedRoom] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -95,9 +134,6 @@ export function WorkspaceApp() {
   const [onlyPins, setOnlyPins] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const [projectName, setProjectName] = useState("");
-  const [isWhisper, setIsWhisper] = useState(false);
-  const [forkParent, setForkParent] = useState<MessageDTO | null>(null);
-  const [sending, setSending] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -208,7 +244,9 @@ export function WorkspaceApp() {
         const wsRooms = data.rooms.filter((r) => r.workspaceId === wsId);
         const invited = sessionStorage.getItem(`invite:${data.user.id}`);
         sessionStorage.removeItem(`invite:${data.user.id}`);
-        setActiveRoomId((cur) => wsRooms.find((r) => r.id === (invited ?? cur))?.id ?? wsRooms[0]?.id ?? null);
+        const saved = localStorage.getItem(`channel:${data.user.id}:${wsId}`);
+        setActiveRoomId((cur) => wsRooms.find((r) => r.id === (invited ?? cur ?? saved))?.id
+          ?? wsRooms.find((r) => r.id === saved)?.id ?? wsRooms[0]?.id ?? null);
       }
     } finally {
       setBooting(false);
@@ -225,24 +263,36 @@ export function WorkspaceApp() {
     }
     const data = (await res.json()) as RoomHydrationPayload;
     if (currentRoom.current !== roomId || request !== latestRequest.current) return;
-    setAvailable(data.availableModels);
-    setSelectedModels((prev) => prev.filter((alias) => data.availableModels.includes(alias)));
+    setLoadedRoom(roomId);
+    const models = data.availableModels.filter((alias) => !resolveModel(alias).isDemo);
+    setAvailable(models);
+    setDrafts((prev) => {
+      const draft = prev[roomId];
+      if (!draft) return prev;
+      return { ...prev, [roomId]: {
+        ...draft,
+        selectedModels: draft.selectedModels.filter((alias) => models.includes(alias)),
+        source: data.resources.find((r) => r.id === draft.source?.id) ?? null,
+        reply: data.messages.find((m) => m.id === draft.reply?.id) ?? null,
+        persona: data.personas.some((p) => p.slug === draft.persona) ? draft.persona : null,
+      } };
+    });
     setRole(data.role);
-    setMessages(data.messages);
+    const samples = new Set(data.messages.filter(isSample).map((m) => m.id));
+    setMessages(data.messages.filter((m) => !samples.has(m.id)));
     setArenas(data.arenas);
     setApprovals(data.approvals);
-    setArtifacts(data.artifacts);
+    const visibleArtifacts = data.artifacts.filter((a) => !a.messageId || !samples.has(a.messageId));
+    setArtifacts(visibleArtifacts);
+    setSelectedArtifactId((prev) => visibleArtifacts.some((a) => a.id === prev) ? prev : visibleArtifacts[0]?.id ?? null);
     setResources(data.resources);
-    setSource((file) => file && data.resources.some((r) => r.id === file.id) ? file : null);
     setPersonas(data.personas);
     setDigests(data.digests);
     setMembers(data.members);
     setPresence(data.presence);
     setStreamLock(data.streamLock);
     setUsage(data.usage);
-    if (data.artifacts.length > 0) {
-      setSelectedArtifactId((cur) => cur ?? data.artifacts[0]!.id);
-    }
+
   }, [notify]);
 
   const connectorRequest = useRef(0);
@@ -251,7 +301,7 @@ export function WorkspaceApp() {
     const res = await fetch(`/api/workspaces/${workspaceId}/mcp`, { cache: "no-store" });
     if (!res.ok) return;
     const data = (await res.json()) as { connectors: ConnectorDTO[] };
-    if (request === connectorRequest.current) setConnectors(data.connectors ?? []);
+    if (request === connectorRequest.current) setConnectors((data.connectors ?? []).filter((c) => !c.isBuiltinDemo));
   }, []);
 
   useEffect(() => {
@@ -260,17 +310,23 @@ export function WorkspaceApp() {
 
   useEffect(() => {
     currentRoom.current = activeRoomId;
+    if (user?.id && activeRoomId && activeWorkspaceId) {
+      localStorage.setItem(`channel:${user.id}:${activeWorkspaceId}`, activeRoomId);
+    }
+    pendingChunksRef.current.clear();
     queueMicrotask(() => {
+      if (currentRoom.current !== activeRoomId) return;
+      setLoadedRoom(null); setBranch(null); setAppearanceOpen(false);
+      setArenas([]); setApprovals([]); setToast(null);
       setStreamLock({ status: "idle", queue: [] });
       setMessages([]); setResources([]); setMembers([]); setPersonas([]); setPresence([]);
       setArtifacts([]); setDigests([]); setSelectedArtifactId(null); setActiveCitation(null);
-      setComposer(""); setReply(null); setForkParent(null); setSource(null); setPersona(null);
-      setSelectedModels([]); setAvailable([]); setIsWhisper(false); setDrawerOpen(false);
+      setAvailable([]); setDrawerOpen(false);
       setSearch(""); setSearchOpen(false); setOnlyPins(false); setOpenMenuMessageId(null);
       if (activeRoomId) void loadRoom(activeRoomId);
     });
     return () => { currentRoom.current = null; };
-  }, [activeRoomId, loadRoom]);
+  }, [activeRoomId, activeWorkspaceId, user?.id, loadRoom]);
 
   useEffect(() => {
     if (!activeWorkspaceId) return;
@@ -284,7 +340,7 @@ export function WorkspaceApp() {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       } else if (e.key === "Escape") {
-        setPaletteOpen(false);
+        setPaletteOpen(false); setBranch(null); setAppearanceOpen(false);
         setSettingsOpen(false); setCreatingProject(false); setOpenMenuMessageId(null); setMobileNavOpen(false); setDrawerOpen(false);
       }
     };
@@ -333,6 +389,7 @@ export function WorkspaceApp() {
       try {
         const parsed = JSON.parse(ev.data) as { payload: MessageDTO };
         const incoming = parsed.payload;
+        if (incoming.roomId !== currentRoom.current || isSample(incoming)) return;
         if (document.hidden && incoming.authorUserId !== user.id && !incoming.isWhisper) {
           setUnread((n) => n + 1);
         }
@@ -454,7 +511,7 @@ export function WorkspaceApp() {
 
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [messages.length]);
+  }, [activeRoomId, messages.length]);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
   const workspaceRooms = useMemo(
@@ -485,7 +542,7 @@ export function WorkspaceApp() {
   }, [activeRoomId, announce]);
   useEffect(() => stopTyping, [stopTyping, isWhisper]);
   const typeMessage = (text: string) => {
-    setComposer(text);
+    changeDraft({ composer: text });
     if (!activeRoomId || isWhisper || !text) return stopTyping();
     if (!typingTimeout.current) announce(activeRoomId, true);
     else clearTimeout(typingTimeout.current);
@@ -493,33 +550,15 @@ export function WorkspaceApp() {
   };
   const typing = presence.filter((p) => p.userId !== user?.id && p.typing).map((p) => p.displayName);
 
-  const forkThreads = useMemo(() => {
-    const byParent = new Map<string, MessageDTO[]>();
-    for (const m of messages) {
-      if (m.parentMessageId && !m.arenaSessionId) {
-        const list = byParent.get(m.parentMessageId) ?? [];
-        list.push(m);
-        byParent.set(m.parentMessageId, list);
-      }
-    }
-    const output: Array<{ parent: MessageDTO; replies: MessageDTO[] }> = [];
-    for (const [parentId, replies] of byParent.entries()) {
-      const parent = messages.find((m) => m.id === parentId);
-      if (parent && replies.length >= 2) output.push({ parent, replies });
-    }
-    return output;
-  }, [messages]);
-
   const sendMessage = async (
     overrideContent?: string,
     extra?: { requestedToolCall?: { connectorId: string; toolName: string; arguments: Record<string, unknown> } },
   ) => {
     const text = (overrideContent ?? composer).trim();
-    if (!activeRoomId || !text || sending) return;
+    if (!activeRoomId || loadedRoom !== activeRoomId || !text || sending) return;
     if (source && !selectedModels.length) return notify("Choose a model to use this source.");
     stopTyping();
-    setSending(true);
-    if (!overrideContent) setComposer("");
+    changeDraft({ sending: true, composer: overrideContent ? composer : "" });
 
     try {
       const res = await fetch(`/api/rooms/${activeRoomId}/messages`, {
@@ -532,7 +571,6 @@ export function WorkspaceApp() {
           resourceId: source?.id,
           replyToId: reply?.id,
           isWhisper,
-          parentMessageId: forkParent?.id ?? null,
           useRag: true,
           useMcpTools: true,
           requestedToolCall: extra?.requestedToolCall,
@@ -552,6 +590,7 @@ export function WorkspaceApp() {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          if (currentRoom.current !== activeRoomId) continue;
           buffer += decoder.decode(value, { stream: true });
           const frames = buffer.split("\n\n");
           buffer = frames.pop() ?? "";
@@ -593,15 +632,24 @@ export function WorkspaceApp() {
           }
         }
       }
-      if (currentRoom.current === activeRoomId) {
-        setForkParent(null); setReply(null); setSource(null);
-        await loadRoom(activeRoomId);
-      }
+      setDrafts((prev) => {
+        const draft = prev[activeRoomId];
+        if (!draft) return prev;
+        return { ...prev, [activeRoomId]: {
+          ...draft, reply: draft.reply?.id === reply?.id ? null : draft.reply,
+          source: draft.source?.id === source?.id ? null : draft.source,
+        } };
+      });
+      if (currentRoom.current === activeRoomId) void loadRoom(activeRoomId);
     } catch (err) {
-      if (!overrideContent && currentRoom.current === activeRoomId) setComposer((cur) => cur || text);
-      notify(err instanceof Error ? err.message : "Could not send message");
+      if (!overrideContent) setDrafts((prev) => {
+        const draft = prev[activeRoomId];
+        if (!draft || draft.composer) return prev;
+        return { ...prev, [activeRoomId]: { ...draft, composer: text } };
+      });
+      if (currentRoom.current === activeRoomId) notify(err instanceof Error ? err.message : "Could not send message");
     } finally {
-      setSending(false);
+      changeDraft({ sending: false });
     }
   };
 
@@ -686,16 +734,32 @@ export function WorkspaceApp() {
     }
   };
 
-  const handleMergeFork = async (parentMessageId: string) => {
-    if (!activeRoomId) return;
-    const res = await fetch(`/api/rooms/${activeRoomId}/forks/merge`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ parentMessageId }),
-    });
-    if (res.ok) {
-      notify("Fork summary merged into main room.");
-      await loadRoom(activeRoomId);
+  const startBranch = (msg: MessageDTO) => {
+    setOpenMenuMessageId(null);
+    setBranch(msg);
+    setBranchName(`${activeRoom?.name ?? "Chat"} · Branch`.slice(0, 100));
+  };
+
+  const createBranch = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!branch || branchBusy || !branchName.trim()) return;
+    setBranchBusy(true);
+    try {
+      const res = await fetch(`/api/rooms/${branch.roomId}/branches`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ messageId: branch.id, name: branchName.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not create branch.");
+      setRooms((prev) => [...prev, data.room]);
+      if (currentRoom.current === branch.roomId) {
+        setBranch(null);
+        setActiveRoomId(data.room.id);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not create branch.");
+    } finally {
+      setBranchBusy(false);
     }
   };
 
@@ -721,24 +785,26 @@ export function WorkspaceApp() {
   const logout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     setActiveWorkspaceId(null); setActiveRoomId(null); setSettingsOpen(false);
-    setUser(null);
+    setDrafts({}); setUser(null);
     setWorkspaces([]);
     setRooms([]);
     setMessages([]);
   };
 
   const toggleWhisper = () => {
-    if (isWhisper && (reply?.isWhisper || forkParent?.isWhisper || source?.visibility === "private")) {
+    if (isWhisper && (reply?.isWhisper || source?.visibility === "private")) {
       notify("Remove the private reference before sharing."); return;
     }
-    setIsWhisper(!isWhisper);
+    changeDraft({ isWhisper: !isWhisper });
   };
 
   const openProject = (id: string) => {
     localStorage.setItem(`project:${user!.id}`, id);
     setCreatingRoom(false); setIsPrivateRoom(false); setNewRoomName("");
     setActiveWorkspaceId(id);
-    setActiveRoomId(rooms.find((r) => r.workspaceId === id)?.id ?? null);
+    const saved = localStorage.getItem(`channel:${user!.id}:${id}`);
+    setActiveRoomId(rooms.find((r) => r.workspaceId === id && r.id === saved)?.id
+      ?? rooms.find((r) => r.workspaceId === id)?.id ?? null);
     setSettingsOpen(false);
   };
 
@@ -767,15 +833,16 @@ export function WorkspaceApp() {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: msg.content.slice(0, 60), content: msg.content, visibility: "project" }),
     });
-    if (res.ok) { notify("Saved to project resources"); openLibrary(); }
-    else notify((await res.json()).error || "Could not save source");
+    if (res.ok && currentRoom.current === msg.roomId) { notify("Saved to project resources"); openLibrary(); }
+    else if (!res.ok) notify((await res.json()).error || "Could not save source");
   };
 
   const selectPersona = (slug: string) => {
+    if (!available.length) return notify("Connect a provider to use a persona.");
     const preferred = personas.find((p) => p.slug === slug)?.defaultModel;
-    setPersona(persona === slug ? null : slug);
+    changeDraft({ persona: persona === slug ? null : slug });
     if (persona !== slug && !selectedModels.length && available.length) {
-      setSelectedModels([preferred && available.includes(preferred) ? preferred : available[0]!]);
+      changeDraft({ selectedModels: [preferred && available.includes(preferred) ? preferred : available[0]!] });
     }
     inputRef.current?.focus(); setMobileNavOpen(false);
   };
@@ -795,7 +862,7 @@ export function WorkspaceApp() {
   // Group Arena messages so they render side-by-side in a split card
   const renderedArenaIds = new Set<string>();
   const isAdmin = activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
-  const filtered = messages.filter((msg) => (!onlyPins || msg.isPinned) &&
+  const filtered = messages.filter((msg) => msg.roomId === activeRoomId && (!onlyPins || msg.isPinned) &&
     [msg.content, msg.authorName, msg.modelId].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   const budgetPct = Math.min(
     100,
@@ -804,6 +871,23 @@ export function WorkspaceApp() {
 
   return (
     <div className="studio h-dvh flex overflow-hidden">
+      {branch && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+          <form role="dialog" aria-label="Branch to new chat" onSubmit={createBranch} className="w-full max-w-sm rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4 shadow-xl">
+            <GitBranch size={24} className="text-[var(--accent)]"/>
+            <h2 className="font-semibold text-xl">Branch to new chat</h2>
+            <p className="text-sm text-[var(--text-secondary)]">Copy the conversation through this message into a new {activeRoom?.isPrivate ? "private" : "project"} channel. Whispers stay here.</p>
+            <blockquote className="p-3 rounded-lg bg-[var(--bg-elevated)] text-sm line-clamp-2 break-words">{branch.content.slice(0, 140)}</blockquote>
+            <label className="block text-sm font-medium">Branch name
+              <input className="mt-2 w-full rounded-lg p-3 bg-[var(--bg-canvas)] border" autoFocus required maxLength={100} value={branchName} onChange={(e) => setBranchName(e.target.value)} />
+            </label>
+            <div className="flex justify-end gap-4 text-sm">
+              <button type="button" disabled={branchBusy} onClick={() => setBranch(null)}>Cancel</button>
+              <button disabled={branchBusy || !branchName.trim()} className="bg-[var(--accent)] text-white px-4 py-2 rounded-lg">Create branch</button>
+            </div>
+          </form>
+        </div>
+      )}
       {creatingProject && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
           <form role="dialog" aria-label="New project" onSubmit={createProject} className="w-full max-w-sm rounded-2xl border bg-[var(--bg-surface)] p-6 space-y-4 shadow-xl">
@@ -861,7 +945,7 @@ export function WorkspaceApp() {
           >
             <span className="inline-flex items-center gap-1.5">
               <Command className="h-3.5 w-3.5" />
-              Command Palette
+              Quick actions
             </span>
             <kbd className="font-mono text-[10px]">⌘K</kbd>
           </button>
@@ -870,7 +954,7 @@ export function WorkspaceApp() {
         <div className="flex-1 overflow-y-auto p-3 space-y-5">
           <div className="space-y-1">
             <div className="px-2 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-              <span>Text channels</span>
+              <span>Chats</span>
               {role !== "guest" && (
                 <button
                   type="button"
@@ -914,13 +998,13 @@ export function WorkspaceApp() {
                   color: activeRoomId === r.id ? "var(--accent)" : "var(--text-secondary)",
                 }}
               >
-                {r.isPrivate ? <Lock size={16}/> : <Hash size={17} />}
+                <span className="channel-icon">{r.isPrivate ? <Lock size={16}/> : r.slug.startsWith("branch-") ? <GitBranch size={16} /> : <MessageCircle size={17}/>}</span>
                 <span className="truncate">{r.name}</span>
               </button>
             ))}
           </div>
 
-          <div className="space-y-1">
+          {personas.length > 0 && <div className="space-y-1">
             <div className="px-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
               Personas
             </div>
@@ -940,7 +1024,7 @@ export function WorkspaceApp() {
                 <span className="truncate">{p.name}</span>{persona === p.slug && <Bot size={15} />}
               </button>
             ))}
-          </div>
+          </div>}
 
           <div className="space-y-1">
             <div className="px-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
@@ -1039,16 +1123,17 @@ export function WorkspaceApp() {
             </button>
             <div className="min-w-0">
               <h1 className="text-sm font-semibold flex items-center gap-1.5 truncate">
-                <Hash className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-                {activeRoom?.name ?? "Select a room"}
+                {activeRoom?.isPrivate && <Lock size={16}/>}
+                <span className="truncate">{activeRoom?.name ?? "Select a chat"}</span>
               </h1>
               <p className="text-[11px] truncate hidden sm:block" style={{ color: "var(--text-muted)" }}>
-                {activeRoom?.description}
+                {activeRoom?.description || `${members.length} members · ${presence.length} online`}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button aria-label="Appearance" title="Theme and wallpaper" onClick={() => setAppearanceOpen(true)}><Palette size={18}/></button>
             <button aria-label={muted ? "Unmute channel" : "Mute channel"} title={muted ? "Show unread count on this device" : "Mute unread count on this device"}
               aria-pressed={muted} onClick={() => {
                 if (muteKey) localStorage.setItem(muteKey, muted ? "0" : "1");
@@ -1068,7 +1153,7 @@ export function WorkspaceApp() {
               />
               <span>
                 {streamLock.status === "streaming"
-                  ? `Streaming ${streamLock.modelId ?? ""} (q:${streamLock.queue.length})`
+                  ? `Streaming ${modelName(streamLock.modelId ?? null)} · ${streamLock.queue.length} queued`
                   : `${budgetPct}% budget`}
               </span>
             </div>
@@ -1092,7 +1177,7 @@ export function WorkspaceApp() {
                 { tab: "artifacts" as DrawerTab, icon: FileCode2, title: "Artifacts Canvas" },
                 { tab: "kb" as DrawerTab, icon: BookOpen, title: "Shared resources" },
                 { tab: "mcp" as DrawerTab, icon: PlugZap, title: "MCP Inspector" },
-                { tab: "digest" as DrawerTab, icon: Sparkles, title: "Digest & Forks" },
+                { tab: "digest" as DrawerTab, icon: Sparkles, title: "Chat digest" },
               ].map((b) => (
                 <button
                   key={b.tab}
@@ -1126,13 +1211,20 @@ export function WorkspaceApp() {
           <button aria-label="Clear filters" onClick={() => { setOnlyPins(false); setSearchOpen(false); setSearch(""); }}><X size={16}/></button>
         </div>}
         {/* Message Timeline */}
-        <div className="channel-feed flex-1 overflow-y-auto overflow-x-hidden py-4">
-          {!filtered.length && <div className="p-6 space-y-2">
-            <Hash size={40} className="text-[var(--text-muted)]"/>
-            <h2 className="text-xl font-bold">{search || onlyPins ? "No matches" : activeRoom ? `Welcome to #${activeRoom.name}` : "Start a project"}</h2>
+        <ChatBackground key={activeRoomId} storageKey={`wallpaper:${user.id}:${activeRoomId}`}
+          open={appearanceOpen} onClose={() => setAppearanceOpen(false)}>
+        <div className="channel-feed relative flex-1 overflow-y-auto overflow-x-hidden py-4" onScroll={() => { if (openMenuMessageId) setOpenMenuMessageId(null); }}>
+          <div className="conversation">
+          {!filtered.length && loadedRoom === activeRoomId && <div className="chat-empty p-6 space-y-2">
+            <MessagesSquare size={28} className="mx-auto mb-3 text-[var(--accent)]"/>
+            <h2 className="text-xl font-bold">{search || onlyPins ? "No matches" : activeRoom ? "Start the conversation" : "Start a project"}</h2>
             <p className="text-sm text-[var(--text-secondary)]">{search || onlyPins ? "Try a different filter." : "Send a message to your team or choose a model to join in."}</p>
           </div>}
-          {filtered.map((msg) => {
+          {filtered.map((msg, index) => {
+            const date = new Date(msg.createdAt);
+            const previous = filtered[index - 1];
+            const divider = (!previous || date.toDateString() !== new Date(previous.createdAt).toDateString())
+              && <div className="date-label"><span>{dayLabel(date)}</span></div>;
             // Render Arena Split Card once for its group
             if (msg.arenaSessionId) {
               if (renderedArenaIds.has(msg.arenaSessionId)) return null;
@@ -1140,8 +1232,9 @@ export function WorkspaceApp() {
               const arena = arenaById.get(msg.arenaSessionId);
               const candidates = messages.filter((m) => m.arenaSessionId === msg.arenaSessionId);
               return (
+                <Fragment key={msg.arenaSessionId}>
+                {divider}
                 <div
-                  key={`arena-${msg.arenaSessionId}`}
                   className="rounded-2xl border p-4 space-y-3"
                   style={{ background: "var(--bg-surface)" }}
                 >
@@ -1175,7 +1268,7 @@ export function WorkspaceApp() {
                                 className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full text-white"
                                 style={{ background: modelDef.badgeColor }}
                               >
-                                {modelDef.shortLabel}
+                                {modelName(cand.modelId)}
                               </span>
                               {isWinner && (
                                 <span className="text-[10px] font-semibold uppercase" style={{ color: "var(--accent)" }}>
@@ -1200,6 +1293,9 @@ export function WorkspaceApp() {
                               }}
                             />
                           </div>
+                          {role !== "guest" && !cand.isWhisper && cand.status === "complete" && (
+                            <button className="menu-action" onClick={() => startBranch(cand)}><GitBranch size={14}/> Branch to new chat</button>
+                          )}
                           {arena && (
                             <div className="flex items-center justify-between pt-2 border-t gap-2">
                               <button
@@ -1231,6 +1327,7 @@ export function WorkspaceApp() {
                     })}
                   </div>
                 </div>
+                </Fragment>
               );
             }
 
@@ -1240,19 +1337,20 @@ export function WorkspaceApp() {
             const modelDef = isAssistant ? resolveModel(msg.modelId) : null;
 
             return (
+              <Fragment key={msg.id}>
+              {divider}
               <article
-                key={msg.id}
                 id={msg.id}
-                className={`chat-row ${msg.isWhisper ? "whisper" : msg.isPinned ? "pinned" : ""}`}
+                className={`chat-row ${isAssistant ? "assistant" : msg.authorUserId === user.id ? "outgoing" : "incoming"} ${msg.isWhisper ? "whisper" : msg.isPinned ? "pinned" : ""}`}
               >
                 {quoted && <button className="flex items-center gap-2 max-w-full text-xs mb-1 text-[var(--text-muted)]"
                   onClick={() => {
                     setSearch(""); setSearchOpen(false); setOnlyPins(false);
                     requestAnimationFrame(() => document.getElementById(quoted.id)?.scrollIntoView({block: "center"}));
                   }}>
-                  <Reply size={14}/><span className="truncate">{quoted.authorName ?? resolveModel(quoted.modelId).shortLabel} · {quoted.content}</span>
+                  <Reply size={14}/><span className="truncate">{quoted.authorName ?? modelName(quoted.modelId)} · {quoted.content}</span>
                 </button>}
-                <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="bubble-head flex items-center justify-between gap-2 mb-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <div
                       className="chat-avatar rounded-full flex items-center justify-center font-semibold text-white shrink-0"
@@ -1263,7 +1361,7 @@ export function WorkspaceApp() {
                       {isAssistant ? <Bot size={20}/> : (msg.authorName?.slice(0, 1) ?? "U")}
                     </div>
                     <span className="text-sm font-semibold truncate">
-                      {isAssistant ? modelDef?.shortLabel ?? msg.modelId : msg.authorName ?? "Member"}
+                      {isAssistant ? modelName(msg.modelId) : msg.authorName ?? "Member"}
                     </span>
                     <span className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
                       {isAssistant ? "AI" : ""}
@@ -1280,7 +1378,7 @@ export function WorkspaceApp() {
                     )}
                     {Boolean(msg.metadata?.fallbackFrom) && (
                       <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
-                        fallback from {resolveModel(String(msg.metadata.fallbackFrom)).shortLabel}
+                        fallback from {modelName(String(msg.metadata.fallbackFrom))}
                       </span>
                     )}
                   </div>
@@ -1291,9 +1389,14 @@ export function WorkspaceApp() {
                     <div className="relative" data-msg-menu>
                       <button
                         type="button"
-                        onClick={() =>
-                          setOpenMenuMessageId((cur) => (cur === msg.id ? null : msg.id))
-                        }
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setMenuPosition({
+                            top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 280)),
+                            left: Math.max(8, Math.min(rect.right - 208, window.innerWidth - 216)),
+                          });
+                          setOpenMenuMessageId((cur) => (cur === msg.id ? null : msg.id));
+                        }}
                         aria-label="Message actions"
                         aria-expanded={openMenuMessageId === msg.id}
                         className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
@@ -1303,8 +1406,8 @@ export function WorkspaceApp() {
                       </button>
                       {openMenuMessageId === msg.id && (
                         <div
-                          className="absolute right-0 top-7 z-30 w-52 rounded-xl border p-1.5 shadow-lg space-y-1"
-                          style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                          className="fixed z-40 w-52 max-h-[90dvh] overflow-auto rounded-xl border p-1.5 shadow-lg space-y-1"
+                          style={{ ...menuPosition, background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
                         >
                           {!msg.isWhisper && <div className="flex items-center justify-between gap-0.5 px-1 py-1 border-b" style={{ borderColor: "var(--border-subtle)" }}>
                             {REACTION_EMOJIS.map((emoji) => {
@@ -1330,8 +1433,8 @@ export function WorkspaceApp() {
                             })}
                           </div>}
                           <button type="button" className="menu-action" onClick={() => {
-                            setReply(msg); setForkParent(null); setOpenMenuMessageId(null);
-                            if (msg.isWhisper) setIsWhisper(true);
+                            changeDraft({ reply: msg, isWhisper: msg.isWhisper || isWhisper });
+                            setOpenMenuMessageId(null);
                             inputRef.current?.focus();
                           }}><Reply size={14}/> Reply</button>
                           {role !== "guest" && !msg.isWhisper && msg.content.length >= 10 && <button type="button" className="menu-action" onClick={() => void saveSource(msg)}>
@@ -1351,18 +1454,10 @@ export function WorkspaceApp() {
                               Share to Room
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setForkParent(msg); setReply(null); if (msg.isWhisper) setIsWhisper(true);
-                              setOpenMenuMessageId(null);
-                              inputRef.current?.focus();
-                            }}
-                            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-                          >
-                            <GitBranch className="h-3.5 w-3.5" />
-                            Fork
-                          </button>
+                          {role !== "guest" && !msg.isWhisper && !msg.metadata?.hitlPending && msg.status === "complete" && ["user", "assistant"].includes(msg.role) &&
+                            <button className="menu-action" onClick={() => startBranch(msg)}>
+                              <GitBranch size={14}/> Branch to new chat
+                            </button>}
                           {isAdmin && !msg.isWhisper && (
                             <button
                               type="button"
@@ -1382,6 +1477,11 @@ export function WorkspaceApp() {
                   </div>
                 </div>
 
+                {typeof msg.metadata?.resourceId === "string" && (
+                  <button className="mb-2 text-xs flex gap-2 items-center max-w-full text-[var(--text-secondary)]" onClick={openLibrary}>
+                    <Paperclip size={14}/><span className="truncate">{resources.find((file) => file.id === msg.metadata.resourceId)?.title ?? "Source unavailable"}</span>
+                  </button>
+                )}
                 <MarkdownView
                   content={msg.content || (msg.status === "streaming" ? "Thinking…" : "")}
                   citations={msg.citations}
@@ -1475,10 +1575,13 @@ export function WorkspaceApp() {
                   </div>
                 )}
               </article>
+              </Fragment>
             );
           })}
           <div ref={timelineEndRef} />
+          </div>
         </div>
+        </ChatBackground>
 
         {/* Toast Notification */}
         {toast && (
@@ -1491,30 +1594,18 @@ export function WorkspaceApp() {
         <footer className="border-t p-3 sm:px-6 sm:py-3.5 shrink-0 relative" style={{ background: "var(--bg-surface)" }}>
           {typing.length > 0 && <span className="text-[11px] text-[var(--text-secondary)]" role="status">{typing.join(", ")} {typing.length === 1 ? "is" : "are"} typing…</span>}
           {reply && <div className="flex justify-between gap-2 text-xs mb-2 text-[var(--text-secondary)]">
-            <span className="truncate">Replying to {reply.authorName ?? resolveModel(reply.modelId).shortLabel} · {reply.content}</span>
-            <button aria-label="Cancel reply" onClick={() => setReply(null)}><X size={14}/></button>
+            <span className="truncate">Replying to {reply.authorName ?? modelName(reply.modelId)} · {reply.content}</span>
+            <button aria-label="Cancel reply" onClick={() => changeDraft({ reply: null })}><X size={14}/></button>
           </div>}
           {source && <div className="flex items-center gap-2 text-xs mb-2">
             <Paperclip size={14}/><span className="truncate">{source.title}</span>
-            <button aria-label="Remove source" onClick={() => setSource(null)}><X size={14}/></button>
+            <button aria-label="Remove source" onClick={() => changeDraft({ source: null })}><X size={14}/></button>
           </div>}
-          {forkParent && (
-            <div className="mb-2 px-3 py-1.5 rounded-lg border flex items-center justify-between text-xs" style={{ background: "var(--bg-elevated)" }}>
-              <span className="truncate">
-                <GitBranch className="inline h-3 w-3 mr-1" style={{ color: "var(--accent)" }} />
-                Forking from: <em>{forkParent.content.slice(0, 70)}</em>
-              </span>
-              <button type="button" onClick={() => setForkParent(null)} className="cursor-pointer">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-
           <div className="flex items-center gap-2 mb-1">
             <ModelPicker available={available} selected={selectedModels}
-              onChange={(models) => { setSelectedModels(models); if (!models.length) { setPersona(null); setSource(null); } }}
+              onChange={(models) => changeDraft({ selectedModels: models, ...(!models.length && { persona: null, source: null }) })}
               onKeys={() => { setSettingsTab("vault"); setSettingsOpen(true); }} />
-            {persona && <button className="flex items-center gap-1 text-xs" onClick={() => setPersona(null)}>{persona}<X size={12}/></button>}
+            {persona && <button className="flex items-center gap-1 text-xs" onClick={() => changeDraft({ persona: null })}>{persona}<X size={12}/></button>}
             <span className="flex-1"/>
             <button
               type="button"
@@ -1536,7 +1627,7 @@ export function WorkspaceApp() {
             <textarea
               ref={inputRef}
               rows={1}
-              disabled={!activeRoomId}
+              disabled={!activeRoomId || loadedRoom !== activeRoomId}
               value={composer}
               onChange={(e) => typeMessage(e.target.value)}
               onKeyDown={(e) => {
@@ -1547,13 +1638,13 @@ export function WorkspaceApp() {
               }}
               placeholder={
                 isWhisper
-                  ? "Ask AI privately using this room's context (hidden from other members)…"
+                  ? "Ask AI privately…"
                   : `Message the room · #${activeRoom?.name ?? ""}`
               }
               className="flex-1 resize-none rounded-xl border px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-teal-500/30"
               style={{ background: isWhisper ? "var(--whisper-bg)" : "var(--bg-canvas)" }}
             />
-            {streamLock.status === "streaming" && selectedModels.length && !isWhisper ? (
+            {streamLock.status === "streaming" && selectedModels.length > 0 && !isWhisper ? (
               <button
                 type="button"
                 onClick={() => void stopGeneration()}
@@ -1565,13 +1656,13 @@ export function WorkspaceApp() {
             ) : (
               <button
                 type="button"
-                disabled={!activeRoomId || sending || !composer.trim()}
+                disabled={!activeRoomId || loadedRoom !== activeRoomId || sending || !composer.trim()}
                 onClick={() => void sendMessage()}
                 className="h-11 px-4 rounded-xl text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                 style={{ background: "var(--accent)" }}
               >
-                <Send className="h-3.5 w-3.5" />
-                Send
+                <ArrowUp size={20} strokeWidth={2.5}/>
+                <span className="sr-only">Send</span>
               </button>
             )}
           </div>
@@ -1595,16 +1686,17 @@ export function WorkspaceApp() {
           resources={resources}
           onUseSource={(file) => {
             if (!available.length) return notify("Connect a provider first.");
-            setSource(file); setPersona(null);
-            if (file.visibility === "private") setIsWhisper(true);
-            if (!selectedModels.length) setSelectedModels([available[0]!]);
+            changeDraft({
+              source: file, persona: null, isWhisper: file.visibility === "private" || isWhisper,
+              selectedModels: selectedModels.length ? selectedModels : [available[0]!],
+            });
             setDrawerOpen(false); inputRef.current?.focus();
           }}
           activeCitation={activeCitation}
           onClearCitation={() => setActiveCitation(null)}
           connectors={connectors}
           digests={digests}
-          forkThreads={forkThreads}
+          userId={user.id}
           onRefreshRoom={() => void loadRoom(activeRoom.id)}
           onRefreshConnectors={() => void loadConnectors(activeWorkspace.id)}
           onTriggerMcpTool={(connectorId, toolName, args) => {
@@ -1612,7 +1704,6 @@ export function WorkspaceApp() {
               requestedToolCall: { connectorId, toolName, arguments: args },
             });
           }}
-          onMergeFork={(parentId) => void handleMergeFork(parentId)}
           onGenerateDigest={() => void handleGenerateDigest()}
         />
       )}
@@ -1644,7 +1735,7 @@ export function WorkspaceApp() {
         personas={personas}
         onSelectRoom={(id) => setActiveRoomId(id)}
         available={available}
-        onModel={(alias) => { setSelectedModels([alias]); inputRef.current?.focus(); }}
+        onModel={(alias) => { changeDraft({ selectedModels: [alias] }); inputRef.current?.focus(); }}
         onPersona={selectPersona}
         onOpenDrawer={(t) => {
           setDrawerOpen(true);

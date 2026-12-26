@@ -27,7 +27,7 @@ import { handleApiError, HttpError, parseJsonBody } from "@/lib/http";
 import { checkDailyQuota, generateStreamingResponse } from "@/lib/llm-router";
 import { classifyToolRisk, executeConnectorTool, type McpConnectorRecord } from "@/lib/mcp-client";
 import { availableModelAliases } from "@/lib/vault";
-import { retrieveRoomCitations } from "@/lib/rag";
+import { readResource, retrieveRoomCitations } from "@/lib/rag";
 import { broadcastEvent } from "@/lib/realtime";
 import {
   isCancelRequested,
@@ -88,10 +88,7 @@ export async function POST(
     if (body.isWhisper && body.requestedToolCall) {
       throw new HttpError(400, "Tool calls require a public message.", "PRIVATE_TOOL");
     }
-    if (body.replyToId && body.parentMessageId) {
-      throw new HttpError(400, "Choose a reply or a fork.", "INVALID_PARENT");
-    }
-    const reference = body.replyToId ?? body.parentMessageId;
+    const reference = body.replyToId;
     let quoted = "";
     if (reference) {
       const [source] = await db.select({ content: messages.content }).from(messages).where(and(
@@ -119,7 +116,14 @@ export async function POST(
         });
       }
     }
-    if (body.resourceId && !citations.length) {
+    let image: { mimeType: string; data: string } | undefined;
+    if (body.resourceId && !citations.length && targetAliases.length && body.useRag && activePersona?.ragEnabled !== false) {
+      const file = await readResource(room.workspaceId, room.id, body.resourceId, body.isWhisper ? user.id : undefined);
+      if (file.image && targetAliases.every((alias) => !resolveModel(alias).isDemo)) {
+        image = { mimeType: file.image, data: file.bytes.toString("base64") };
+      }
+    }
+    if (body.resourceId && !citations.length && !image) {
       throw new HttpError(400, "Source unavailable. Check access and choose a model with sources enabled.", "MISSING_SOURCE");
     }
 
@@ -129,7 +133,6 @@ export async function POST(
       .values({
         workspaceId: room.workspaceId,
         roomId: room.id,
-        parentMessageId: body.parentMessageId ?? null,
         authorUserId: user.id,
         metadata: { replyToId: body.replyToId, resourceId: body.resourceId },
         role: "user",
@@ -197,15 +200,16 @@ export async function POST(
             );
 
           const allowedConnectors = accessibleConnectors.filter((c) =>
-            canAccessConnector(user.id, role as Role, c.ownerUserId),
+            canAccessConnector(user.id, role as Role, c.ownerUserId) &&
+            (!c.isBuiltinDemo || targetAliases.some((alias) => resolveModel(alias).isDemo) || body.requestedToolCall?.connectorId === c.id),
           );
 
           // 2. Check explicit OR natural-language MCP tool invocation
           const lower = body.content.toLowerCase();
           let pendingToolRequest = body.requestedToolCall ?? null;
 
-          if (!body.isWhisper && !pendingToolRequest && body.useMcpTools && allowedConnectors.length > 0) {
-            const demoConn = allowedConnectors.find((c) => c.isBuiltinDemo) ?? allowedConnectors[0]!;
+          const demoConn = allowedConnectors.find((c) => c.isBuiltinDemo);
+          if (!body.isWhisper && !pendingToolRequest && body.useMcpTools && demoConn) {
             if (/(create deployment ticket|deploy ticket|deployment ticket)/i.test(body.content)) {
               const envMatch = /\b(staging|production)\b/i.exec(body.content);
               const verMatch = /v\d+\.\d+\.\d+/i.exec(body.content);
@@ -261,8 +265,8 @@ export async function POST(
                     roomId: room.id,
                     parentMessageId: userMsg!.id,
                     role: "assistant",
-                    modelId: targetAliases[0] ?? "demo-gemini",
-                    providerId: "demo",
+                    modelId: targetAliases[0] ?? null,
+                    providerId: connRow.isBuiltinDemo ? "demo" : "mcp",
                     content: `Action paused for **Human-in-the-Loop (HITL) approval**: requesting \`${pendingToolRequest.toolName}\` on **${connRow.name}**. An Admin or Owner must approve before execution.`,
                     isWhisper: body.isWhisper,
                     whisperOwnerId: body.isWhisper ? user.id : null,
@@ -358,7 +362,7 @@ export async function POST(
             }
           }
 
-          // 4. Load recent history with speaker attribution (respecting whisper scope & fork parent)
+          // 4. Load recent history with speaker attribution (respecting whisper scope)
           const historyRows = await db
             .select({
               id: messages.id,
@@ -377,16 +381,19 @@ export async function POST(
               and(
                 eq(messages.workspaceId, room.workspaceId),
                 eq(messages.roomId, room.id),
-                body.parentMessageId
-                  ? or(eq(messages.id, body.parentMessageId), eq(messages.parentMessageId, body.parentMessageId))
-                  : undefined,
+                eq(messages.status, "complete"),
+                sql`(${messages.createdAt}, ${messages.id}) <= (SELECT created_at, id FROM messages
+                  WHERE id = ${userMsg!.id} AND workspace_id = ${room.workspaceId} AND room_id = ${room.id})`,
+                sql`${messages.metadata}->>'sample' IS DISTINCT FROM 'true'`,
+                targetAliases.some((alias) => resolveModel(alias).isDemo)
+                  ? undefined : sql`${messages.providerId} IS DISTINCT FROM 'demo'`,
                 or(
                   eq(messages.isWhisper, false),
                   body.isWhisper ? eq(messages.whisperOwnerId, user.id) : sql`false`,
                 ),
               ),
             )
-            .orderBy(asc(messages.createdAt));
+            .orderBy(asc(messages.createdAt), asc(messages.id));
 
           const availableTools = allowedConnectors.flatMap((c) =>
             (c.cachedTools ?? []).map((t) => ({
@@ -442,7 +449,7 @@ export async function POST(
               .values({
                 workspaceId: room.workspaceId,
                 roomId: room.id,
-                parentMessageId: body.parentMessageId ?? userMsg!.id,
+                parentMessageId: userMsg!.id,
                 role: "assistant",
                 modelId: modelDef.alias,
                 providerId: modelDef.provider,
@@ -518,6 +525,7 @@ export async function POST(
                 availableModels: available,
                 systemPrompt: builtPrompt.systemPrompt,
                 messages: builtPrompt.messages,
+                image,
                 userPrompt: body.content,
                 citations,
                 personaSlug: activePersona?.slug ?? null,

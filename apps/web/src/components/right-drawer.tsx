@@ -8,7 +8,6 @@ import {
   Copy,
   Download,
   FileCode2,
-  GitBranch,
   Play,
   PlugZap,
   Plus,
@@ -24,7 +23,6 @@ import type {
   ArtifactDTO,
   ConnectorDTO,
   DigestDTO,
-  MessageDTO,
   ResourceDTO,
   Role,
 } from "@/lib/client-types";
@@ -32,11 +30,16 @@ import { MermaidDiagram } from "./mermaid-diagram";
 
 export type DrawerTab = "artifacts" | "kb" | "mcp" | "digest";
 
+function isImage(file: ResourceDTO) {
+  return ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.mimeType);
+}
+
 export function RightDrawer({
   open,
   tab,
   onTabChange,
   onClose,
+  userId,
   roomId,
   workspaceId,
   role,
@@ -49,17 +52,16 @@ export function RightDrawer({
   onClearCitation,
   connectors,
   digests,
-  forkThreads,
   onRefreshRoom,
   onRefreshConnectors,
   onTriggerMcpTool,
-  onMergeFork,
   onGenerateDigest,
 }: {
   open: boolean;
   tab: DrawerTab;
   onTabChange: (tab: DrawerTab) => void;
   onClose: () => void;
+  userId: string;
   roomId: string;
   workspaceId: string;
   role: Role;
@@ -72,16 +74,17 @@ export function RightDrawer({
   onClearCitation: () => void;
   connectors: ConnectorDTO[];
   digests: DigestDTO[];
-  forkThreads: Array<{ parent: MessageDTO; replies: MessageDTO[] }>;
   onRefreshRoom: () => void;
   onRefreshConnectors: () => void;
   onTriggerMcpTool: (connectorId: string, toolName: string, args: Record<string, unknown>) => void;
-  onMergeFork: (parentMessageId: string) => void;
   onGenerateDigest: () => void;
 }) {
   const [artifactView, setArtifactView] = useState<"preview" | "code" | "diff">("preview");
   const [newNoteTitle, setNewNoteTitle] = useState("");
   const [newNoteContent, setNewNoteContent] = useState("");
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [uploadTitle, setUploadTitle] = useState("");
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const [visibility, setVisibility] = useState<ResourceDTO["visibility"]>("room");
   const [kbSearchQuery, setKbSearchQuery] = useState("");
   const [kbSearchResults, setKbSearchResults] = useState<CitationItem[]>([]);
@@ -134,6 +137,26 @@ export function RightDrawer({
     }
   };
 
+  const renameFile = async (id: string, title: string) => {
+    setKbBusy(true);
+    setKbError(null);
+    try {
+      const response = await fetch(`/api/rooms/${roomId}/resources`, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, title: title.trim() }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error ?? "Rename failed.");
+      setEditing(null);
+      setKbSearchResults([]);
+      onClearCitation();
+      onRefreshRoom();
+    } catch (err) {
+      setKbError(err instanceof Error ? err.message : "Could not rename file.");
+    } finally {
+      setKbBusy(false);
+    }
+  };
+
   const uploadFile = async (file: File) => {
     setKbBusy(true);
     setKbError(null);
@@ -141,13 +164,15 @@ export function RightDrawer({
       const form = new FormData();
       form.append("file", file);
       form.append("visibility", visibility);
-      form.append("title", file.name);
+      form.append("title", uploadTitle.trim());
       const res = await fetch(`/api/rooms/${roomId}/resources`, {
         method: "POST",
         body: form,
       });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error ?? "Upload failed");
+      if (res.status === 413) throw new Error("Choose a file up to 4 MB.");
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? "Upload failed. Please retry.");
+      setPendingFile(null);
+      setUploadTitle("");
       onRefreshRoom();
     } catch (err) {
       setKbError(err instanceof Error ? err.message : "Upload failed");
@@ -525,14 +550,20 @@ export function RightDrawer({
                 {role !== "guest" && (
                   <label className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-md text-white cursor-pointer" style={{ background: "var(--accent)" }}>
                     <Upload className="h-3 w-3" />
-                    Upload
+                    Choose file
                     <input
                       type="file"
                       className="hidden"
-                      accept=".md,.txt,.csv,.json,.pdf,.ts,.tsx,.js,.py"
+                      aria-label="Choose resource file"
+                      disabled={kbBusy}
                       onChange={(e) => {
                         const file = e.target.files?.[0];
-                        if (file) void uploadFile(file);
+                        if (file) {
+                          const error = !file.size ? "This file is empty." : file.size > 4 * 1024 * 1024 ? "Choose a file up to 4 MB." : null;
+                          setKbError(error);
+                          setPendingFile(error ? null : file);
+                          setUploadTitle(file.name.slice(0, 255));
+                        }
                         e.target.value = "";
                       }}
                     />
@@ -540,6 +571,22 @@ export function RightDrawer({
                 )}
               </div>
 
+              {pendingFile && (
+                <form className="space-y-2 text-xs rounded-xl border p-3" onSubmit={(e) => { e.preventDefault(); void uploadFile(pendingFile); }}>
+                  <p className="truncate text-[var(--text-secondary)]">{pendingFile.name} · {Math.ceil(pendingFile.size / 1024)} KB</p>
+                  <label className="block">Resource name
+                    <input required maxLength={255} className="w-full mt-1 rounded-lg p-2 border bg-[var(--bg-canvas)]"
+                      value={uploadTitle} onChange={(e) => setUploadTitle(e.target.value)} />
+                  </label>
+                  <div className="flex justify-end gap-3">
+                    <button type="button" disabled={kbBusy} onClick={() => { setPendingFile(null); setKbError(null); }}>Cancel</button>
+                    <button type="submit" disabled={kbBusy || !uploadTitle.trim()} className="rounded-lg px-3 py-2 text-white bg-[var(--accent)] disabled:opacity-50">
+                      {kbBusy ? "Uploading…" : "Upload"}
+                    </button>
+                  </div>
+                </form>
+              )}
+              <p className="text-[11px] text-[var(--text-muted)]">Up to 4 MB per file. Text and readable PDFs are searchable.</p>
               {kbError && (
                 <div className="text-xs px-2.5 py-1.5 rounded border text-red-600 bg-red-50">{kbError}</div>
               )}
@@ -547,13 +594,31 @@ export function RightDrawer({
               <div className="space-y-1.5">
                 {resources.map((r) => (
                   <div key={r.id} className="rounded-lg border p-2.5" style={{ background: "var(--bg-elevated)" }}>
-                    <div className="text-xs font-medium truncate">{r.title}</div>
-                    <div className="text-[10px] font-mono flex items-center justify-between mt-0.5" style={{ color: "var(--text-muted)" }}>
-                      <span className="truncate">{r.filename}</span>
-                      <span className="shrink-0">{r.visibility === "project" ? "Project" : r.visibility === "room" ? "Channel" : "Private"}</span>
-                    </div>
-                    <div className="flex gap-3 text-xs mt-2 font-medium">
-                      {role !== "guest" && <button onClick={() => onUseSource(r)}>Ask AI</button>}
+                    {editing?.id === r.id ? (
+                      <form className="flex gap-2 text-xs mb-2" onSubmit={(e) => { e.preventDefault(); void renameFile(r.id, editing.title); }}>
+                        <input autoFocus required aria-label="New resource name" maxLength={255} value={editing.title}
+                          onChange={(e) => setEditing({ id: r.id, title: e.target.value })}
+                          className="min-w-0 flex-1 p-2 border bg-[var(--bg-canvas)] rounded-lg" />
+                        <button type="submit" disabled={kbBusy || !editing.title.trim()}>Save</button>
+                        <button type="button" aria-label="Cancel rename" onClick={() => setEditing(null)}><X size={14}/></button>
+                      </form>
+                    ) : <div className="text-sm font-semibold break-words">{r.title}</div>}
+                    <details className="text-xs text-[var(--text-secondary)] mt-1">
+                      <summary className="cursor-pointer">
+                        {r.visibility === "project" ? "Project" : r.visibility === "room" ? "Channel" : "Private"} · Details
+                      </summary>
+                      <div className="space-y-1 py-2 break-words">
+                        <div>Uploaded <time dateTime={r.createdAt}>{new Date(r.createdAt).toLocaleString()}</time></div>
+                        <div>{r.filename} · {Math.ceil(r.sizeBytes / 1024)} KB</div>
+                        <div>{r.mimeType} · {r.chunkCount ? "Searchable" : isImage(r) ? "Image" : "Download only"}</div>
+                        {isImage(r) && <div role="img" aria-label={r.title} className="h-36 rounded-lg bg-contain bg-no-repeat bg-center"
+                          style={{ backgroundImage: `url("/api/rooms/${roomId}/resources?download=${r.id}&preview=1")` }} />}
+                      </div>
+                    </details>
+                    <div className="flex gap-3 text-xs mt-3 font-medium flex-wrap">
+                      {role !== "guest" && (r.chunkCount > 0 || isImage(r)) && <button onClick={() => onUseSource(r)}>Ask AI</button>}
+                      {role !== "guest" && (role === "owner" || role === "admin" || r.uploadedBy === userId) &&
+                        <button onClick={() => setEditing({ id: r.id, title: r.title })}>Rename</button>}
                       <button onClick={() => void manageFile(r)}>Download</button>
                       {(role === "owner" || role === "admin" || r.visibility === "private") && <button className="ml-auto text-[var(--danger)]" onClick={() => void manageFile(r, true)}>Delete</button>}
                     </div>
@@ -561,7 +626,7 @@ export function RightDrawer({
                 ))}
                 {resources.length === 0 && (
                   <div className="text-xs text-center py-4" style={{ color: "var(--text-muted)" }}>
-                    No files indexed in this room yet.
+                    No files in this chat yet.
                   </div>
                 )}
               </div>
@@ -752,7 +817,7 @@ export function RightDrawer({
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-                Thread Digest & Forks
+                Chat digest
               </h3>
               <button
                 type="button"
@@ -809,30 +874,6 @@ export function RightDrawer({
               </div>
             ))}
 
-            {forkThreads.length > 0 && (
-              <div className="pt-2 border-t space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-wider flex items-center gap-1.5" style={{ color: "var(--text-muted)" }}>
-                  <GitBranch className="h-3.5 w-3.5" />
-                  Forked Branches ({forkThreads.length})
-                </div>
-                {forkThreads.map((ft) => (
-                  <div key={ft.parent.id} className="rounded-lg border p-2.5 space-y-1.5">
-                    <div className="text-[11px] line-clamp-2 font-medium">{ft.parent.content}</div>
-                    <div className="flex items-center justify-between text-[10px]" style={{ color: "var(--text-muted)" }}>
-                      <span>{ft.replies.length} branch message(s)</span>
-                      <button
-                        type="button"
-                        onClick={() => onMergeFork(ft.parent.id)}
-                        className="font-medium px-2 py-0.5 rounded border cursor-pointer"
-                        style={{ color: "var(--accent)", borderColor: "var(--accent-border)" }}
-                      >
-                        Merge Summary
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         )}
       </div>

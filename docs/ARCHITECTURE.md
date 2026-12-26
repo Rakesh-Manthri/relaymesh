@@ -54,7 +54,7 @@ erDiagram
 5. `rooms`: `id`, `workspace_id`, `name`, `slug`, `description`, `is_private`, `daily_token_limit`, `summary_text`, `summary_up_to_message_id`, `created_by`, `created_at`
 6. `room_members`: `room_id`, `user_id`, `role` (`owner|admin|member|guest`), `joined_at`
 7. `invites`: `id`, `workspace_id`, `room_id`, `code_hash`, `code_preview`, `token_encrypted`, `role`, `max_uses`, `uses_count`, `expires_at`, `revoked_at`, `created_by`, `created_at`
-8. `messages`: `id`, `workspace_id`, `room_id`, `parent_message_id` (for forks/threads), `author_user_id`, `role` (`user|assistant|system|tool`), `model_id`, `provider_id`, `persona_slug`, `content`, `is_whisper`, `whisper_owner_id`, `shared_from_whisper_id`, `status` (`streaming|complete|cancelled|error`), `citations` (jsonb), `token_count`, `arena_session_id`, `is_pinned`, `metadata` (jsonb), `created_at`, `updated_at`
+8. `messages`: `id`, `workspace_id`, `room_id`, `parent_message_id` (links model output to prompts), `author_user_id`, `role` (`user|assistant|system|tool`), `model_id`, `provider_id`, `persona_slug`, `content`, `is_whisper`, `whisper_owner_id`, `shared_from_whisper_id`, `status` (`streaming|complete|cancelled|error`), `citations` (jsonb), `token_count`, `arena_session_id`, `is_pinned`, `metadata` (jsonb), `created_at`, `updated_at`
 9. `message_reactions`: `message_id`, `user_id`, `emoji`, `created_at`
 10. `stream_locks`: `room_id` (PK), `message_id`, `invoker_user_id`, `model_id`, `status`, `queue` (jsonb), `locked_until`, `cancel_requested`, `updated_at`
 11. `arena_sessions`: `id`, `workspace_id`, `room_id`, `prompt_message_id`, `candidate_message_ids` (jsonb), `promoted_message_id`, `votes` (jsonb), `created_by`, `created_at`
@@ -95,7 +95,7 @@ Events:
 | Send chat messages & reactions | Yes | Yes | Yes | Yes |
 | Invoke AI models (within quota) | Yes | Yes | Yes | Read/Configured |
 | Upload shared room RAG resources | Yes | Yes | Yes | No |
-| Private Whisper & Fork/Merge | Yes | Yes | Yes | Whisper only |
+| Private Whisper & Branch to new chat | Yes | Yes | Yes | Whisper only |
 | Manage personal BYOK keys & personal MCP connectors | Yes | Yes | Yes | No |
 | Manage workspace BYOK keys & workspace MCP connectors | Yes | Yes | No | No |
 | Approve/Deny `mutating` MCP tools | Yes | Yes | Deny self/No | No |
@@ -129,7 +129,7 @@ stateDiagram-v2
 5. MCP SDK v2 Streamable HTTP + stdio host, scoped connectors, SSRF guard, HITL inline approval cards, built-in demo MCP server (`packages/mcp-test-server` + `/api/mcp/demo`).
 6. **Ideated #1 — Side-by-Side Model Arena:** Multi-model responses in split card, member upvoting, "Promote Winner to Thread".
 7. **Ideated #2 — Private AI Whisper Mode:** Private prompt grounded in room context/RAG, hidden from other members until one-click "Share to Room".
-8. **Ideated #3 — Context Branching (Fork & Merge):** Fork any message into a side-thread, iterate with another model, generate summary & merge conclusion back to main room.
+8. **Branch to new chat** copies completed public messages through a selected turn to an independent channel in a transaction. Private channels stay private. The copy remaps reply IDs and excludes whispers and approval gates.
 9. **Ideated #4 — Shared Live Artifacts / Split Canvas:** Auto-extracted code, sandboxed HTML/SVG iframe preview, Mermaid diagrams, Markdown docs with version history & line diff viewer.
 10. **Ideated #5 — Custom Room Personas + `⌘K` Command Palette:** Selectable persona presets bound to model, RAG, and tool scopes; instant keyboard command palette.
 11. **Ideated #6 — Smart Thread Digest & Action Item Export:** One-click extraction of decisions, open questions, and assigned action items (Markdown / JSON export).

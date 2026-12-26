@@ -1,3 +1,4 @@
+import { signIn, simulateProviders } from "./sign-in";
 import { expect, test } from "@playwright/test";
 
 test("Multi-user journey: Admin & Member live sync, Arena, Whisper isolation, RAG citation, MCP HITL & Artifact Canvas", async ({
@@ -19,15 +20,10 @@ test("Multi-user journey: Admin & Member live sync, Arena, Whisper isolation, RA
     if (msg.type() === "error") memberErrors.push(msg.text());
   });
 
-  // 1. Both users sign in via Demo Sandbox buttons
-  await adminPage.goto("/");
-  await expect(adminPage.getByRole("heading", { name: /Multiplayer AI rooms/i })).toBeVisible();
-  await adminPage.getByRole("button", { name: /Demo Admin/i }).click();
-  await expect(adminPage.getByRole("heading", { name: /^architecture$/i })).toBeVisible({ timeout: 15_000 });
-
-  await memberPage.goto("/");
-  await memberPage.getByRole("button", { name: /Demo Member/i }).click();
-  await expect(memberPage.getByRole("heading", { name: /^architecture$/i })).toBeVisible({ timeout: 15_000 });
+  await simulateProviders(adminPage);
+  await simulateProviders(memberPage);
+  await signIn(adminPage, "Admin");
+  await signIn(memberPage, "Member");
 
   // 2. Live human chat sync from Admin -> Member
   const uniqueMsg = `Hello team from E2E ${Date.now()}`;
@@ -40,7 +36,7 @@ test("Multi-user journey: Admin & Member live sync, Arena, Whisper isolation, RA
 
   // 3. Explicit model selection and streaming response visible in BOTH browsers
   await adminPage.getByRole("button", { name: "Select models" }).click();
-  await adminPage.getByRole("button", { name: "Demo Gemini", exact: true }).click();
+  await adminPage.getByRole("button", { name: "Gemini", exact: true }).click();
   await adminPage.getByRole("button", { name: "Done", exact: true }).click();
   await adminPage.getByPlaceholder(/Message the room/i).fill("summarize our streaming design");
   const generation = adminPage.waitForResponse((r) => r.url().endsWith("/messages") && r.request().method() === "POST");
@@ -81,7 +77,7 @@ test("Multi-user journey: Admin & Member live sync, Arena, Whisper isolation, RA
   await expect(adminPage.getByRole("heading", { name: /^release-ops$/i })).toBeVisible();
 
   await memberPage.getByRole("button", { name: "Select models" }).click();
-  await memberPage.getByRole("button", { name: "Demo Gemini", exact: true }).click();
+  await memberPage.getByRole("button", { name: "Gemini", exact: true }).click();
   await memberPage.getByRole("button", { name: "Done", exact: true }).click();
   await memberPage
     .getByPlaceholder(/Message the room/i)
@@ -108,7 +104,7 @@ test("Multi-user journey: Admin & Member live sync, Arena, Whisper isolation, RA
   // Check mobile viewport responsiveness
   await adminPage.setViewportSize({ width: 390, height: 844 });
   await adminPage.getByRole("button", { name: /Open menu/i }).click();
-  await expect(adminPage.getByRole("button", { name: /Command Palette/i })).toBeVisible();
+  await expect(adminPage.getByRole("button", { name: /Quick actions/i })).toBeVisible();
 
   await adminCtx.close();
   await memberCtx.close();

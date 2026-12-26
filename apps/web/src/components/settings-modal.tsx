@@ -377,7 +377,7 @@ export function SettingsModal({
                 ))}
                 {keys.length === 0 && (
                   <div className="text-xs text-center py-4" style={{ color: "var(--text-muted)" }}>
-                    No custom keys saved yet. Zero-cost Demo models remain available immediately.
+                    Add a provider key to use its models in your chats.
                   </div>
                 )}
               </div>
@@ -502,7 +502,7 @@ export function SettingsModal({
                     </div>
                     <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>{p.description}</p>
                     <div className="text-[10px] font-mono" style={{ color: "var(--text-muted)" }}>
-                      Model: {p.defaultModel} · RAG: {p.ragEnabled ? "on" : "off"}
+                      Model: {available.includes(p.defaultModel) ? p.defaultModel : "Choose a model"} · RAG: {p.ragEnabled ? "on" : "off"}
                     </div>
                   </div>
                 ))}

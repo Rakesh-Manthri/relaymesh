@@ -70,7 +70,6 @@ export const UpdateMemberRoleSchema = z.object({
 export const SendMessageSchema = z.object({
   roomId: z.string().uuid(),
   content: z.string().trim().min(1).max(16000),
-  parentMessageId: z.string().uuid().optional().nullable(),
   replyToId: z.string().uuid().optional(),
   resourceId: z.string().uuid().optional(),
   selectedModels: z.array(z.string().min(1).max(64)).max(3).optional(),
@@ -92,10 +91,17 @@ export const ShareWhisperSchema = z.object({
   messageId: z.string().uuid(),
 });
 
-export const ForkMergeSchema = z.object({
-  roomId: z.string().uuid(),
-  parentMessageId: z.string().uuid(),
-  customNote: z.string().max(2000).optional(),
+export const RoomParamsSchema = z.object({ roomId: z.string().uuid() });
+
+export const ResourceTitleSchema = z.string().trim().min(1).max(255).refine((s) => !s.includes("\0"));
+export const RenameResourceSchema = z.object({
+  id: z.string().uuid(),
+  title: ResourceTitleSchema,
+});
+
+export const CreateBranchSchema = z.object({
+  messageId: z.string().uuid(),
+  name: z.string().trim().min(1).max(100),
 });
 
 export const ArenaVoteSchema = z.object({

@@ -6,8 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-0F766E.svg)](LICENSE)
 
 **Live Production URL:** https://relaymesh-mu.vercel.app  
-**Live Demo MCP Endpoint:** https://relaymesh-mu.vercel.app/api/mcp/demo  
-**Zero-key Sandbox:** Sign in via **Demo Admin** or **Demo Member** on the login page to experience real-time multi-user streaming, Model Arena, Private Whispers, RAG citations, and HITL MCP approvals on `$0` before entering real API keys.
+Sign in with your account or create one. Add a provider key to invite a model into a chat.
 
 ---
 
@@ -64,13 +63,13 @@ flowchart LR
 
 - **Real-Time Multi-User Chat:** Rooms, live presence indicators, atomic turn-taking lock/queue, Cancel/Stop generation, and structured speaker attribution.
 - **Governance & RBAC:** `Owner`, `Admin`, `Member`, and `Guest` roles, signed expiring invite links (with max uses & revocation), token/request quotas, model allowlists, and filterable Audit Logs.
-- **Model picker and provider keys** — Gemini, GPT, Claude, Groq, OpenRouter, Ollama, and deterministic demo models with automatic `429` fallback and rolling context summarization.
-- **Shared resources** — Upload PDF, Markdown, TXT, CSV, JSON, or code files (or quick notes) with HNSW cosine search and inline `[1]` citation chips opening the exact matched chunk.
+- **Model picker and provider keys** — Gemini, GPT, Claude, Groq, OpenRouter, and Ollama with automatic `429` fallback and rolling context summarization.
+- **Shared resources** — Upload images, PDF, Markdown, TXT, CSV, JSON, or code files (or quick notes) with HNSW cosine search and inline `[1]` citation chips opening the exact matched chunk.
 - **MCP SDK v2 Connectors & HITL Gate:** Streamable HTTP + optional local stdio support, strict SSRF protection, personal vs. workspace credential isolation, and `Approve Once` / `Deny` inline cards.
 - **Multiplayer Studio Extras:**
-  1. **Side-by-Side Model Arena** (choose Demo Gemini and Demo Claude) with live voting & **Promote Winner**.
+  1. **Side-by-Side Model Arena** (select two or three available models) with live voting & **Promote Winner**.
   2. **Private AI Whisper Mode** grounded in room context/RAG, hidden from peers until **Share to Room**.
-  3. **Context Branching (Fork & Merge)** to explore alternatives and merge conclusions back cleanly.
+  3. **Branch to new chat** to explore an alternative from a specific message in a separate channel.
   4. **Shared Live Artifacts / Split Canvas** with sandboxed HTML/SVG iframe preview (`sandbox="allow-scripts"`), Mermaid diagrams, and version line diffs.
   5. **Custom Room Personas + `⌘K` Command Palette** (select a persona from the sidebar).
   6. **Smart Thread Digest & Action Item Export** (Markdown copy + JSON download).
@@ -82,15 +81,20 @@ flowchart LR
 ## Projects and group chat
 
 - Each workspace is a project. Use **+** in the project rail to create one. Administrators can edit **Project instructions** for every channel. Model prompts combine those instructions with the selected persona, channel history and permitted sources.
-- Choose **People only** for regular chat. Text such as `@demo-gpt` does not trigger a model. Select up to three configured, permitted models in the composer. The menu checks provider configuration, not live provider availability. Demo answers are simulations.
-- Open a message menu to reply, react, fork or save a copy to the project. **Save to project** makes the selected text available across channels after confirmation. Whisper drafts remain private until explicitly shared.
-- Use **Shared resources** to upload files up to 4 MB or save notes. **This channel** is the default. **Entire project** allows all members to download and use the source in any channel. **Only me** restricts retrieval to the uploader's private searches and whispers in this channel. **Ask AI** focuses the next prompt on that file. Selected excerpts are sent to the chosen providers.
+- Each channel has an independent message history, model context, search, and digest. Switching channels preserves unsent drafts, model choices and whisper mode in memory. Reloading returns to your last channel and clears unsent drafts.
+- Choose **People only** for regular chat. Select up to three configured, permitted models in the composer. The picker checks provider configuration. A provider can still be unavailable at request time. Simulated models and the sample connector remain internal to development and tests.
+- Open **Appearance** in the chat header for light or dark mode. Pick a wallpaper for that channel or choose a photo. The photo stays in local browser storage.
+- Open a completed public message’s menu and select **Branch to new chat**. Name the new channel. It receives an independent copy of public turns through the selected message. Replies stay linked within the copy. Whispers, pending approvals, and later messages stay in the source. A private source creates a private channel for the creator with normal workspace administrator access.
+- Use the message menu to reply, react, or save a copy to the project. **Save to project** makes the selected text available across channels after confirmation. Whispers remain private until explicitly shared.
+- In **Shared resources**, choose a file up to 4 MB, edit the resource name and select **Upload**. The uploader or a project administrator can rename it later. **Details** shows the original filename, upload time in local time, size and type. Downloads preserve the original file.
+- **This channel** is the default. **Entire project** allows all members to download and use the source in any channel. **Only me** restricts retrieval to the uploader’s private searches and whispers in this channel.
+- **Ask AI** focuses the next prompt on a file. Readable PDFs and UTF-8 text are searchable. Explicitly selecting a PNG, JPEG, GIF or WebP sends the image to the chosen provider, which must support image input. Scanned PDFs without embedded text and other binary formats are available for download.
 - Originals have no timer or expiring download links. Downloads check membership on every request. Older uploads without recoverable bytes may need re-uploading. Deleting a source removes it from future retrieval, but existing messages, quotations and downloads remain.
 - Administrators can create private channels and generate an invitation while viewing that channel. An invite grants access to the project, including public channels and shared resources. To keep a file within a private channel, leave the scope set to **This channel**.
 
 ### Upgrading an existing installation
 
-Apply [0002_projects.sql](apps/web/drizzle/0002_projects.sql) to the target PostgreSQL database before serving the new code. It preserves existing visibility values and adds project instructions, project scope and original file bytes. For local development run `pnpm db:migrate`. Each deployment needs its own configured database connection and the existing encryption and session secrets. Use a test database for Playwright because the suite creates projects, channels and messages.
+Apply [0002_projects.sql](apps/web/drizzle/0002_projects.sql) to enable project instructions and native binary storage. On older installations, uploads retain exact bytes in a versioned inline format that remains readable after migration. It preserves existing visibility values and adds project instructions, project scope and original file bytes. For local development run `pnpm db:migrate`. Each deployment needs its own configured database connection and the existing encryption and session secrets. Use a test database for Playwright because the suite creates projects, channels and messages.
 
 ## One-Command Local Self-Hosting (Docker Compose)
 
@@ -121,7 +125,7 @@ Open `http://localhost:3000` and sign in with:
 - **Demo Admin (Owner):** `admin@relaymesh.dev` / `RelayAdmin!2026`
 - **Demo Member:** `maya@relaymesh.dev` / `RelayMember!2026`
 
-*(Change or disable demo accounts by setting `NEXT_PUBLIC_DEMO_MODE=false` and custom seed passwords in production.)*
+Use these seed accounts only with a local test database. Hiding the shortcuts does not disable existing accounts. Remove or secure seeded accounts before exposing a deployment.
 
 ---
 

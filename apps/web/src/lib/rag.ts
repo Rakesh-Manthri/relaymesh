@@ -1,4 +1,4 @@
-import { and, desc, eq, or } from "drizzle-orm";
+import { and, desc, eq, or, sql } from "drizzle-orm";
 import {
   chunkDocument,
   computeDeterministicEmbedding,
@@ -10,26 +10,68 @@ import { resources, resourceChunks } from "@/db/schema";
 import { HttpError } from "./http";
 import { uploadResourceObject } from "./storage";
 
-/**
- * Extracts readable UTF-8 text from supported formats:
- * Markdown, TXT, CSV, JSON, code files, and basic PDF text streams.
- */
-export function extractTextFromUpload(buffer: Buffer, filename: string, mimeType: string): string {
-  const lower = filename.toLowerCase();
-  if (lower.endsWith(".pdf") || mimeType === "application/pdf") {
-    const raw = buffer.toString("latin1");
-    // Extract readable parenthesized PDF string literals without crashing on compressed PDFs
-    const matches = raw.match(/\(([^()\\]{3,})\)/g) ?? [];
-    const extracted = matches
-      .map((s) => s.slice(1, -1))
-      .filter((s) => /[a-zA-Z0-9]{3,}/.test(s))
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (extracted.length >= 20) return extracted;
-    return buffer.toString("utf8").replace(/[^\x20-\x7E\n\r\t]/g, " ").trim().slice(0, 50_000);
+// Never pass arbitrary file bytes through Postgres text columns or the text index.
+export function imageType(buffer: Buffer) {
+  if (buffer.subarray(0, 8).toString("hex") === "89504e470d0a1a0a") return "image/png";
+  if (buffer.subarray(0, 3).toString("hex") === "ffd8ff") return "image/jpeg";
+  if (/^GIF8[79]a/.test(buffer.subarray(0, 6).toString("ascii"))) return "image/gif";
+  if (buffer.subarray(0, 4).toString() === "RIFF" && buffer.subarray(8, 12).toString() === "WEBP") return "image/webp";
+  return null;
+}
+
+export async function extractTextFromUpload(buffer: Buffer, filename: string, mimeType: string) {
+  if (!buffer.length) throw new HttpError(400, "The file is empty.", "INVALID_FILE");
+  if (imageType(buffer)) return "";
+  if (/\.pdf$/i.test(filename) || mimeType === "application/pdf" || buffer.subarray(0, 5).toString() === "%PDF-") {
+    try {
+      const { extractText } = await import("unpdf");
+      const { text } = await extractText(new Uint8Array(buffer), { mergePages: true });
+      return text.replaceAll("\0", "").trim();
+    } catch {
+      throw new HttpError(400, "Could not read this PDF. Check that it opens without a password.", "INVALID_PDF");
+    }
   }
-  return buffer.toString("utf8").trim();
+  if (mimeType.startsWith("image/") || buffer.includes(0)) return "";
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer).trim();
+  } catch {
+    return ""; // Other binary formats can be downloaded, but have no searchable text.
+  }
+}
+
+// Before migration 0002, preserve exact bytes in the fallback column. Scope is
+// encoded only by these server-generated storage schemes, never by a filename.
+// They remain readable after an upgrade without changing existing private rows.
+const legacyShared = "inline-project-v1://";
+const legacyLocal = "inline-v1://";
+async function supportsOriginals() {
+  const result = await getPool().query(
+    "SELECT 1 FROM pg_attribute WHERE attrelid = 'resources'::regclass AND attname = 'original_bytes' AND NOT attisdropped",
+  );
+  return result.rows.length > 0;
+}
+
+export async function readResource(workspaceId: string, roomId: string, resourceId: string, userId?: string) {
+  const [file] = await getDb().select({
+    filename: resources.filename, key: resources.storageKey, title: resources.title,
+    bytes: await supportsOriginals() ? resources.originalBytes : sql<null>`null`,
+    text: resources.rawContentFallback, mime: resources.mimeType, size: resources.sizeBytes,
+  }).from(resources).where(and(
+    eq(resources.id, resourceId), visibleResources(workspaceId, roomId, userId),
+  ));
+  if (!file) throw new HttpError(404, "File unavailable. Ask a member to upload it again.", "NOT_FOUND");
+  let bytes = file.bytes;
+  if (!bytes && file.text) {
+    if (file.key.startsWith(legacyLocal) || file.key.startsWith(legacyShared)) {
+      bytes = Buffer.from(file.text, "base64");
+    } else if (file.mime !== "application/pdf") {
+      bytes = Buffer.from(file.text);
+    }
+  }
+  if (!bytes || bytes.length !== file.size) {
+    throw new HttpError(410, "Original file unavailable. Please upload it again.", "FILE_UNAVAILABLE");
+  }
+  return { filename: file.filename, title: file.title, bytes, image: imageType(bytes) };
 }
 
 export async function ingestRoomResource(input: {
@@ -43,36 +85,36 @@ export async function ingestRoomResource(input: {
   visibility?: "room" | "private" | "project";
 }) {
   const db = getDb();
-  const text = extractTextFromUpload(input.buffer, input.filename, input.mimeType);
-  if (!text || text.includes("\0")) {
-    throw new HttpError(400, "Upload a non-empty text file or readable PDF.", "INVALID_FILE");
-  }
-
-  const stored = await uploadResourceObject(input.roomId, input.filename, input.buffer, input.mimeType);
+  const text = await extractTextFromUpload(input.buffer, input.filename, input.mimeType);
   const chunks = chunkDocument(text);
-
+  const modern = await supportsOriginals();
+  const id = crypto.randomUUID();
+  const mimeType = imageType(input.buffer) ?? (input.mimeType.startsWith("image/")
+    ? "application/octet-stream" : input.mimeType);
+  const visibility = input.visibility ?? "room";
+  const stored = modern ? await uploadResourceObject(input.roomId, input.filename, input.buffer, mimeType) : null;
   return db.transaction(async (tx) => {
-    const [resource] = await tx.insert(resources).values({
-      workspaceId: input.workspaceId,
-      roomId: input.roomId,
-      uploadedBy: input.uploadedBy,
-      title: input.title.trim(),
-      filename: input.filename.trim(),
-      mimeType: input.mimeType,
-      sizeBytes: input.buffer.byteLength,
-      storageKey: stored.storageKey,
-      visibility: input.visibility ?? "room",
-      originalBytes: input.buffer,
-      rawContentFallback: text.slice(0, 100_000),
-      chunkCount: chunks.length,
-      status: "ready",
-    }).returning(resourceFields);
-
+    if (stored) {
+      await tx.insert(resources).values({
+        id, workspaceId: input.workspaceId, roomId: input.roomId, uploadedBy: input.uploadedBy,
+        title: input.title.trim(), filename: input.filename.trim(), mimeType, visibility,
+        sizeBytes: input.buffer.length, storageKey: stored.storageKey, originalBytes: input.buffer,
+        rawContentFallback: text.slice(0, 100_000), chunkCount: chunks.length, status: "ready",
+      });
+    } else {
+      const key = (visibility === "project" ? legacyShared : legacyLocal) + id;
+      await tx.execute(sql`INSERT INTO resources
+        (id, workspace_id, room_id, uploaded_by, title, filename, mime_type, visibility,
+         size_bytes, storage_key, raw_content_fallback, chunk_count, status)
+        VALUES (${id}, ${input.workspaceId}, ${input.roomId}, ${input.uploadedBy}, ${input.title.trim()},
+          ${input.filename.trim()}, ${mimeType}, ${visibility === "project" ? "room" : visibility},
+          ${input.buffer.length}, ${key}, ${input.buffer.toString("base64")}, ${chunks.length}, 'ready')`);
+    }
     for (let i = 0; i < chunks.length; i += 100) {
       await tx.insert(resourceChunks).values(chunks.slice(i, i + 100).map((chunk) => ({
         workspaceId: input.workspaceId,
         roomId: input.roomId,
-        resourceId: resource!.id,
+        resourceId: id,
         chunkIndex: chunk.index,
         heading: chunk.heading,
         content: chunk.content,
@@ -81,20 +123,27 @@ export async function ingestRoomResource(input: {
         metadata: { filename: input.filename, title: input.title },
       })));
     }
+    const [resource] = await tx.select(resourceFields).from(resources).where(and(
+      eq(resources.id, id), eq(resources.workspaceId, input.workspaceId), eq(resources.roomId, input.roomId),
+    ));
     return resource!;
   });
 }
 
+const projectScope = sql`(${resources.visibility} = 'project' OR
+  (${resources.visibility} = 'room' AND ${resources.storageKey} LIKE ${legacyShared + "%"}))`;
+
 const resourceFields = {
+  uploadedBy: resources.uploadedBy,
   id: resources.id, title: resources.title, filename: resources.filename,
-  mimeType: resources.mimeType, sizeBytes: resources.sizeBytes, visibility: resources.visibility,
+  mimeType: resources.mimeType, sizeBytes: resources.sizeBytes, visibility: sql<"project" | "room" | "private">`CASE WHEN ${projectScope} THEN 'project' ELSE ${resources.visibility} END`,
   chunkCount: resources.chunkCount, status: resources.status, createdAt: resources.createdAt,
 };
 
 // Callers must first authorize access to the target room.
 export function visibleResources(workspaceId: string, roomId: string, userId?: string) {
   return and(eq(resources.workspaceId, workspaceId), or(
-    eq(resources.visibility, "project"),
+    projectScope,
     and(eq(resources.roomId, roomId), or(
       eq(resources.visibility, "room"),
       userId ? eq(resources.uploadedBy, userId) : undefined,
@@ -136,13 +185,13 @@ export async function retrieveRoomCitations(input: {
      WHERE rc.workspace_id = $1
        AND rc.room_id = r.room_id
        AND r.workspace_id = $1
-       AND (r.visibility = 'project' OR
+       AND (r.visibility = 'project' OR (r.visibility = 'room' AND r.storage_key LIKE $8) OR
             (r.room_id = $2 AND (r.visibility = 'room' OR ($6 AND r.uploaded_by = $4))))
        AND ($7::uuid IS NULL OR r.id = $7)
        AND r.status = 'ready'
      ORDER BY rc.embedding <=> $3::vector ASC
      LIMIT $5`,
-    [input.workspaceId, input.roomId, literal, input.userId, topK, input.includePrivate ?? false, input.resourceId ?? null],
+    [input.workspaceId, input.roomId, literal, input.userId, topK, input.includePrivate ?? false, input.resourceId ?? null, legacyShared + "%"],
   );
 
   const queryTerms = input.query
@@ -186,4 +235,31 @@ export async function deleteRoomResource(
     ))
     .returning({ id: resources.id });
   return deleted.length > 0;
+}
+
+export async function renameResource(workspaceId: string, roomId: string, id: string, title: string, userId: string, admin: boolean) {
+  return getDb().transaction(async (tx) => {
+    const [resource] = await tx.update(resources).set({ title }).where(and(
+      eq(resources.id, id), visibleResources(workspaceId, roomId, userId),
+      admin ? undefined : eq(resources.uploadedBy, userId),
+    )).returning({ ...resourceFields, sourceRoom: resources.roomId });
+    if (!resource) throw new HttpError(404, "File unavailable or you cannot rename it.", "NOT_FOUND");
+    const { sourceRoom, ...file } = resource;
+    const chunks = await tx.select({
+      id: resourceChunks.id, heading: resourceChunks.heading, content: resourceChunks.content,
+    }).from(resourceChunks).where(and(
+      eq(resourceChunks.resourceId, id), eq(resourceChunks.workspaceId, workspaceId), eq(resourceChunks.roomId, sourceRoom),
+    ));
+    for (let i = 0; i < chunks.length; i += 100) {
+      const values = chunks.slice(i, i + 100).map((chunk) => {
+        const vector = computeDeterministicEmbedding(`${title} ${chunk.heading ?? ""} ${chunk.content}`);
+        return sql`(${chunk.id}::uuid, ${formatVectorLiteral(vector)}::vector)`;
+      });
+      await tx.execute(sql`UPDATE resource_chunks AS rc SET
+        metadata = rc.metadata || jsonb_build_object('title', ${title}::text), embedding = batch.embedding
+        FROM (VALUES ${sql.join(values, sql`, `)}) AS batch(id, embedding)
+        WHERE rc.id = batch.id AND rc.workspace_id = ${workspaceId} AND rc.room_id = ${sourceRoom} AND rc.resource_id = ${id}`);
+    }
+    return file;
+  });
 }

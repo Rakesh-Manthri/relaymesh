@@ -445,6 +445,7 @@ Every source search checks project and channel visibility before emitting inline
         "Ready for v0.1.0 release checks. Use the MCP Inspector or select Demo Gemini and ask `create deployment ticket for relaymesh-web v0.1.0 production` to test HITL approval!",
       status: "complete",
       tokenCount: 28,
+      metadata: { sample: true },
     });
 
     await db.insert(auditLogs).values({

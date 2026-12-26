@@ -9,7 +9,7 @@ export type Permission =
   | "ai:invoke"
   | "ai:cancel_any"
   | "whisper:use"
-  | "fork:use"
+  | "branch:use"
   | "rag:upload"
   | "rag:delete"
   | "artifact:create"
@@ -44,7 +44,7 @@ const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
     "message:send",
     "ai:invoke",
     "whisper:use",
-    "fork:use",
+    "branch:use",
     "rag:upload",
     "artifact:create",
     "persona:create",
@@ -60,7 +60,7 @@ const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
     "ai:invoke",
     "ai:cancel_any",
     "whisper:use",
-    "fork:use",
+    "branch:use",
     "rag:upload",
     "rag:delete",
     "artifact:create",
@@ -84,7 +84,7 @@ const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
     "ai:invoke",
     "ai:cancel_any",
     "whisper:use",
-    "fork:use",
+    "branch:use",
     "rag:upload",
     "rag:delete",
     "artifact:create",

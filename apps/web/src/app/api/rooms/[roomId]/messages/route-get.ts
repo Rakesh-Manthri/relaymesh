@@ -74,7 +74,7 @@ export async function GET(
           or(eq(messages.isWhisper, false), eq(messages.whisperOwnerId, user.id)),
         ),
       )
-      .orderBy(asc(messages.createdAt));
+      .orderBy(asc(messages.createdAt), asc(messages.id));
 
     const msgIds = rawMessages.map((m) => m.id);
     const reactionsMap = new Map<
@@ -107,6 +107,9 @@ export async function GET(
 
     const hydratedMessages = rawMessages.map((m) => ({
       ...m,
+      // The original release-ops seed predates the sample flag.
+      metadata: room.slug === "release-ops" && m.content.startsWith("Ready for v0.1.0 release checks. Use the MCP Inspector or select Demo Gemini")
+        ? { ...m.metadata, sample: true } : m.metadata,
       reactions: reactionsMap.get(m.id) ?? [],
     }));
 
