@@ -434,23 +434,50 @@ async function streamGemini(
   const bodyPayload = JSON.stringify({
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents,
+    generationConfig: {
+      thinkingConfig: {
+        thinkingLevel: "low",
+      },
+    },
   });
 
+  const perModelTimeoutMs = 15_000;
   let res: Response | null = null;
   let lastError = "";
   let lastRateLimitStatus: number | null = null;
   for (let i = 0; i < candidateModels.length; i += 1) {
     const candidate = candidateModels[i]!;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:streamGenerateContent?alt=sse`;
-    const attempt = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: bodyPayload,
-      signal: AbortSignal.timeout(45_000),
-    });
+    let attempt: Response;
+    try {
+      attempt = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: bodyPayload,
+        signal: AbortSignal.timeout(perModelTimeoutMs),
+      });
+    } catch (fetchErr) {
+      const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+      const isTimeout =
+        fetchErr instanceof Error &&
+        (fetchErr.name === "TimeoutError" ||
+          fetchErr.name === "AbortError" ||
+          /timeout|aborted/i.test(msg));
+      lastError = isTimeout
+        ? `gemini (${candidate}) timed out after ${perModelTimeoutMs / 1000}s`
+        : `gemini (${candidate}) request failed — ${redactSecret(msg, apiKey)}`;
+      if (isTimeout && i < candidateModels.length - 1) {
+        lastRateLimitStatus = 504;
+        continue;
+      }
+      if (isTimeout) {
+        throw new RateLimitError("gemini", 504, lastError);
+      }
+      throw new Error(lastError);
+    }
 
     if (attempt.ok && attempt.body) {
       res = attempt;

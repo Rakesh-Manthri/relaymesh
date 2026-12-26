@@ -37,6 +37,7 @@ export function buildSpeakerAttributedPrompt(input: {
   const sections: string[] = [
     `You are collaborating inside a RelayMesh multiplayer room named "#${input.roomName}".`,
     `Multiple humans and multiple AI models participate in this room. Human messages are attributed as [DisplayName (@handle)]: message. Assistant messages are attributed as [Model:<id>]: message.`,
+    `These tags are input context only — never prefix your reply with [Model:...]: or [DisplayName (@handle)]:.`,
     `Always respect speaker attribution, be concise and accurate, and cite retrieved room knowledge chunks inline using [1], [2], etc. whenever you rely on them.`,
   ];
 
